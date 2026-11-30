@@ -93,6 +93,20 @@ impl Config {
         self.str_value("upload_api_key")
     }
 
+    /// A ação padrão da captura (Enter, duplo clique, ✓) envia para o
+    /// vkdl.link em vez de só copiar a imagem.
+    pub fn auto_upload(&self) -> bool {
+        self.map
+            .get("auto_upload")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    pub fn set_auto_upload(&mut self, on: bool) {
+        self.map.insert("auto_upload".into(), Value::from(on));
+        self.persist(&["auto_upload"]);
+    }
+
     fn str_value(&self, key: &str) -> Option<String> {
         self.map
             .get(key)

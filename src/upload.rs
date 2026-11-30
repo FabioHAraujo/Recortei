@@ -58,6 +58,35 @@ pub fn vkdl(
     parse_response(status.as_u16(), &text)
 }
 
+/// Apaga um arquivo enviado: `DELETE <delete_url>` com `X-Delete-Token`.
+/// Um 404 conta como sucesso (o arquivo já não existe no servidor).
+pub fn delete(delete_url: &str, token: &str) -> Result<(), String> {
+    if !delete_url.starts_with("https://") && !delete_url.starts_with("http://") {
+        return Err("este envio não tem link para apagar".into());
+    }
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(30)))
+        .user_agent(concat!("Recortei/", env!("CARGO_PKG_VERSION")))
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let resp = agent
+        .delete(delete_url)
+        .header("X-Delete-Token", token)
+        .call()
+        .map_err(|e| format!("falha de conexão com {}: {e}", host(delete_url)))?;
+    delete_status(resp.status().as_u16())
+}
+
+fn delete_status(status: u16) -> Result<(), String> {
+    match status {
+        200..=299 | 404 | 410 => Ok(()),
+        401 | 403 => Err("o servidor recusou o token de exclusão".into()),
+        429 => Err("muitos pedidos seguidos; aguarde um pouco e tente de novo".into()),
+        s => Err(format!("o servidor respondeu HTTP {s}")),
+    }
+}
+
 /// `https://vkdl.link` → `https://vkdl.link/v1/upload` (aceita também a URL
 /// completa do endpoint).
 fn endpoint(base: &str) -> String {
@@ -152,6 +181,15 @@ mod tests {
 
         let s = String::from_utf8_lossy(&multipart_body("B", b"x", "a\"b.png")).into_owned();
         assert!(s.contains("filename=\"ab.png\""));
+    }
+
+    #[test]
+    fn delete_statuses() {
+        assert!(delete_status(204).is_ok());
+        assert!(delete_status(404).is_ok(), "já apagado");
+        assert!(delete_status(403).unwrap_err().contains("token"));
+        assert!(delete_status(500).is_err());
+        assert!(delete("ftp://x", "t").is_err());
     }
 
     #[test]

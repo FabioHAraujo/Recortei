@@ -17,7 +17,7 @@ use winit::event_loop::EventLoopProxy;
 use zbus::blocking::{Connection, Proxy};
 use zbus::zvariant::{OwnedValue, Value};
 
-use crate::app::{UserEvent, APP_ID};
+use crate::app::{Shot, UserEvent, APP_ID};
 use crate::draw;
 use crate::gnome;
 use crate::hotkey::{Hotkey, Status};
@@ -146,7 +146,10 @@ impl Capturer {
                     conn = connect().ok();
                 }
                 let result = match &conn {
-                    Some(c) => portal_screenshot(c),
+                    Some(c) => portal_screenshot(c).map(|image| Shot {
+                        image,
+                        windows: Vec::new(),
+                    }),
                     None => Err("Sem conexão com o D-Bus da sessão.".into()),
                 };
                 let _ = proxy.send_event(UserEvent::Shot(result));

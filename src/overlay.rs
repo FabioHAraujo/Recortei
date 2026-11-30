@@ -7,6 +7,7 @@
 
 use std::cell::RefCell;
 use std::f32::consts::PI;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tiny_skia::{FilterQuality, IntRect, LineCap, LineJoin, Pixmap, PixmapPaint, Transform};
@@ -15,6 +16,7 @@ use winit::keyboard::{ModifiersState, NamedKey};
 use winit::window::CursorIcon;
 
 use crate::config::Config;
+use crate::detect::{self, Detector, WinRect};
 use crate::draw::{self, Line, Pb, Rgb};
 use crate::text::{self, Weight};
 
@@ -51,7 +53,7 @@ pub const TOOLS: [ToolInfo; 10] = [
     ToolInfo {
         tool: Tool::Move,
         id: "move",
-        tip: "Mover / ajustar área",
+        tip: "Selecionar / ajustar área",
         key: 'v',
     },
     ToolInfo {
@@ -392,15 +394,27 @@ pub struct KeyInput {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Exit {
+    /// Ação padrão (Enter, duplo clique, ✓, atalho): copia, ou envia se o
+    /// envio automático estiver ligado nas Configurações.
     Confirm,
+    /// Ctrl+C: sempre copia a imagem (e salva), mesmo com envio automático.
+    Copy,
     /// Confirma e envia para a nuvem (vkdl.link).
     Upload,
     Cancel,
 }
 
+/// O que a janela mostra iluminado.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Shown {
+    Sel(R),
+    Hover(R),
+    Nothing,
+}
+
 // ---------------------------------------------------------------- overlay
 pub struct Overlay {
-    pub base: Pixmap,
+    pub base: Arc<Pixmap>,
     pub mons: Vec<Mon>,
     pub sel: Selection,
     pub tool: Tool,
@@ -423,6 +437,20 @@ pub struct Overlay {
     scroll_accum: f64,
     scene: Option<(IntRect, Pixmap)>,
     scene_valid: bool,
+    /// A ação padrão envia para a nuvem (Configurações → envio automático).
+    pub auto_upload: bool,
+    /// Janelas do sistema (só no Windows), da de cima para a de baixo.
+    windows: Vec<WinRect>,
+    /// Bordas do screenshot, calculadas numa thread depois de abrir.
+    detector: Option<Detector>,
+    /// Destaques possíveis sob o mouse antes de selecionar (menor primeiro).
+    hover_levels: Vec<R>,
+    hover_level: usize,
+    /// Destaque sob o mouse quando o botão foi apertado (um clique sem
+    /// arrastar seleciona ele).
+    pick: Option<R>,
+    /// Já chegou alguma posição do mouse (antes disso, sem destaque).
+    pointer_known: bool,
 }
 
 impl Overlay {
@@ -434,7 +462,7 @@ impl Overlay {
             .unwrap_or(0) as usize;
         let width = cfg.width().filter(|w| (1..=40).contains(w)).unwrap_or(4) as i32;
         Overlay {
-            base,
+            base: Arc::new(base),
             mons,
             sel: Selection::default(),
             tool,
@@ -456,6 +484,68 @@ impl Overlay {
             scroll_accum: 0.0,
             scene: None,
             scene_valid: false,
+            auto_upload: cfg.auto_upload(),
+            windows: Vec::new(),
+            detector: None,
+            hover_levels: Vec::new(),
+            hover_level: 0,
+            pick: None,
+            pointer_known: false,
+        }
+    }
+
+    /// Janelas do sistema no momento da captura (px da imagem).
+    pub fn set_windows(&mut self, windows: Vec<WinRect>) {
+        self.windows = windows;
+        self.update_hover();
+    }
+
+    /// Bordas do screenshot prontas (vêm de uma thread).
+    pub fn set_detector(&mut self, d: Detector) {
+        self.detector = Some(d);
+        self.update_hover();
+    }
+
+    /// Destaque atual sob o mouse (sem seleção).
+    pub fn hover_rect(&self) -> Option<R> {
+        self.hover_levels.get(self.hover_level).copied()
+    }
+
+    /// Recalcula os destaques sob o mouse; só vale antes de haver seleção.
+    fn update_hover(&mut self) {
+        let before = self.hover_rect();
+        let (x, y) = self.pointer;
+        let enabled = self.pointer_known && (self.detector.is_some() || !self.windows.is_empty());
+        if self.sel.rect.is_some() || self.sel.mode.is_some() || !enabled {
+            self.hover_levels.clear();
+        } else {
+            let img = R::new(
+                0.0,
+                0.0,
+                self.base.width() as f32,
+                self.base.height() as f32,
+            );
+            let mon = self
+                .mons
+                .get(self.monitor_of(x, y))
+                .and_then(|m| detect::intersect(m.img, img))
+                .unwrap_or(img);
+            let regions = self
+                .detector
+                .as_ref()
+                .map(|d| d.regions(x, y, mon))
+                .unwrap_or_default();
+            let levels = detect::hierarchy(mon, &self.windows, regions, x, y);
+            // quem subiu de nível com a roda continua no mesmo destaque
+            // enquanto o mouse estiver dentro dele
+            self.hover_level = before
+                .filter(|_| self.hover_level > 0)
+                .and_then(|b| levels.iter().position(|r| *r == b))
+                .unwrap_or(0);
+            self.hover_levels = levels;
+        }
+        if self.hover_rect() != before {
+            self.redraw();
         }
     }
 
@@ -583,6 +673,11 @@ impl Overlay {
         self.finish_with(Exit::Confirm);
     }
 
+    /// Ctrl+C: copia a imagem mesmo com o envio automático ligado.
+    pub fn copy(&mut self) {
+        self.finish_with(Exit::Copy);
+    }
+
     /// Como `confirm`, mas o recorte vai para a nuvem e o link para o clipboard.
     pub fn upload(&mut self) {
         self.finish_with(Exit::Upload);
@@ -603,7 +698,11 @@ impl Overlay {
 
     /// Seleção recortada aos limites do screenshot, em px inteiros.
     fn output_rect(&self) -> Option<IntRect> {
-        let r = self.sel.rect?;
+        self.clip(self.sel.rect?)
+    }
+
+    /// Retângulo recortado aos limites do screenshot, em px inteiros.
+    fn clip(&self, r: R) -> Option<IntRect> {
         let x0 = r.x.round().max(0.0) as i32;
         let y0 = r.y.round().max(0.0) as i32;
         let x1 = (r.right().round() as i32).min(self.base.width() as i32);
@@ -829,8 +928,24 @@ impl Overlay {
         if self.scene_valid {
             return;
         }
-        self.scene = self.output_rect().map(|r| (r, self.paint_scene(r, true)));
+        let r = match self.shown() {
+            Shown::Sel(_) => self.output_rect(),
+            Shown::Hover(h) => self.clip(h),
+            Shown::Nothing => None,
+        };
+        self.scene = r.map(|r| (r, self.paint_scene(r, true)));
         self.scene_valid = true;
+    }
+
+    /// O que aparece iluminado: a seleção, ou o destaque sob o mouse (também
+    /// durante um clique que ainda não virou arraste).
+    fn shown(&self) -> Shown {
+        let min = 3.0 * self.sel_ui();
+        match (self.sel.rect, self.sel.mode, self.pick) {
+            (Some(r), Some(Mode::New), Some(p)) if r.w < min && r.h < min => Shown::Hover(p),
+            (Some(r), _, _) => Shown::Sel(r),
+            (None, _, _) => self.hover_rect().map_or(Shown::Nothing, Shown::Hover),
+        }
     }
 
     // -- barra de ferramentas
@@ -905,6 +1020,9 @@ impl Overlay {
             Item::Undo => "Desfazer (Ctrl+Z)".into(),
             Item::Redo => "Refazer (Ctrl+Y)".into(),
             Item::Upload => "Enviar para vkdl.link e copiar o link (Ctrl+U)".into(),
+            Item::Ok if self.auto_upload => {
+                "Enviar para vkdl.link e copiar o link (Enter / duplo clique)".into()
+            }
             Item::Ok => "Copiar e salvar (Enter / Ctrl+C / duplo clique)".into(),
             Item::Close => "Cancelar (Esc)".into(),
             Item::Bar => String::new(),
@@ -1041,22 +1159,27 @@ impl Overlay {
         let k = frame.width() as f32 / m.img.w.max(1.0);
         let ts = Transform::from_row(k, 0.0, 0.0, k, -m.img.x * k, -m.img.y * k);
         let u = m.ui;
-        let Some(r) = self.sel.rect else {
-            let msg = "Arraste para selecionar a área · Esc para cancelar";
-            let fs = 18.0 * u;
-            let e = text::extents(Weight::Bold, fs, msg);
-            draw::text(
-                frame,
-                Weight::Bold,
-                fs,
-                msg,
-                m.img.x + (m.img.w - e.width) / 2.0,
-                m.img.y + m.img.h / 2.0,
-                [1.0, 1.0, 1.0],
-                1.0,
-                ts,
-            );
-            return;
+        let r = match self.shown() {
+            Shown::Nothing => return self.draw_hint(frame, m, ts),
+            Shown::Hover(h) => {
+                self.ensure_scene();
+                if let Some((ir, scene)) = &self.scene {
+                    blit(frame, scene, ir.x() as f32, ir.y() as f32, ts);
+                }
+                let mut l = Line::butt(2.0 * u);
+                l.dash = Some(vec![7.0 * u, 4.0 * u]);
+                draw::stroke(
+                    frame,
+                    draw::rect_path(h.x + u, h.y + u, h.w - 2.0 * u, h.h - 2.0 * u),
+                    [0.20, 0.60, 1.0],
+                    1.0,
+                    &l,
+                    ts,
+                );
+                self.draw_size_label(frame, h, m, false, ts);
+                return self.draw_hint(frame, m, ts);
+            }
+            Shown::Sel(r) => r,
         };
         self.ensure_scene();
         if let Some((ir, scene)) = &self.scene {
@@ -1086,18 +1209,24 @@ impl Overlay {
             hp.rect(hx - 4.0 * u, hy - 4.0 * u, 8.0 * u, 8.0 * u);
         }
         draw::fill(frame, hp.finish(), blue, 1.0, ts);
+        let tb_above = self.toolbar().is_some_and(|t| t.rect.y < y);
+        self.draw_size_label(frame, r, m, tb_above, ts);
+        self.draw_toolbar(frame, ts);
+    }
 
-        let label = format!("{} × {}", w.round() as i64, h.round() as i64);
+    /// Etiqueta "L × A" junto ao canto da área (em cima, se couber).
+    fn draw_size_label(&self, frame: &mut Pixmap, r: R, m: Mon, avoid_above: bool, ts: Transform) {
+        let u = m.ui;
+        let label = format!("{} × {}", r.w.round() as i64, r.h.round() as i64);
         let fs = 13.0 * u;
         let e = text::extents(Weight::Bold, fs, &label);
-        let tb_above = self.toolbar().is_some_and(|t| t.rect.y < y);
-        let above_free = y - m.img.y > 30.0 * u && !tb_above;
+        let above_free = r.y - m.img.y > 30.0 * u && !avoid_above;
         let ly = if above_free {
-            y - 10.0 * u
+            r.y - 10.0 * u
         } else {
-            y + e.height + 14.0 * u
+            r.y + e.height + 14.0 * u
         };
-        let lx = x + if above_free { 2.0 } else { 8.0 } * u;
+        let lx = r.x + if above_free { 2.0 } else { 8.0 } * u;
         let bg = draw::rect_path(
             lx - 6.0 * u,
             ly - e.height - 6.0 * u,
@@ -1116,12 +1245,48 @@ impl Overlay {
             1.0,
             ts,
         );
-        self.draw_toolbar(frame, ts);
+    }
+
+    /// Instrução no alto do monitor enquanto não há seleção.
+    fn draw_hint(&self, frame: &mut Pixmap, m: Mon, ts: Transform) {
+        let msg = if self.detector.is_some() || !self.windows.is_empty() {
+            "Clique para recortar o destaque ou arraste para selecionar · Roda do mouse: maior/menor · Esc cancela"
+        } else {
+            "Arraste para selecionar a área · Esc para cancelar"
+        };
+        let mut fs = 14.0 * m.ui;
+        let mut e = text::extents(Weight::Bold, fs, msg);
+        let max_w = m.img.w - 48.0 * m.ui;
+        if e.x_advance > max_w && e.x_advance > 0.0 {
+            fs *= max_w / e.x_advance;
+            e = text::extents(Weight::Bold, fs, msg);
+        }
+        let (pw, ph) = (e.x_advance + 28.0 * m.ui, fs + 20.0 * m.ui);
+        let (px, py) = (m.img.x + (m.img.w - pw) / 2.0, m.img.y + 24.0 * m.ui);
+        draw::fill(
+            frame,
+            draw::rounded_rect(px, py, pw, ph, ph / 2.0),
+            [0.0, 0.0, 0.0],
+            0.78,
+            ts,
+        );
+        draw::text(
+            frame,
+            Weight::Bold,
+            fs,
+            msg,
+            px + 14.0 * m.ui,
+            py + ph / 2.0 + fs * 0.36,
+            [1.0, 1.0, 1.0],
+            1.0,
+            ts,
+        );
     }
 
     // -- mouse
     pub fn pointer_moved(&mut self, x: f32, y: f32) {
         self.pointer = (x, y);
+        self.pointer_known = true;
         if self.sel.motion(x.round(), y.round()) {
             self.redraw();
         } else if self.drawing.is_some() {
@@ -1150,6 +1315,7 @@ impl Overlay {
             self.redraw();
         } else {
             self.update_cursor();
+            self.update_hover();
         }
     }
 
@@ -1210,6 +1376,7 @@ impl Overlay {
                     self.sel = Selection::default();
                     self.anns.clear();
                     self.redo_stack.clear();
+                    self.update_hover();
                 } else {
                     self.close();
                     return;
@@ -1229,10 +1396,17 @@ impl Overlay {
         let (rx, ry) = (x.round(), y.round());
 
         if self.sel.rect.is_none() {
+            // um clique sem arrastar fica com o destaque sob o mouse
+            self.pick = self.hover_rect();
             self.sel.press(rx, ry, Some(Mode::New), handle);
         } else {
             let hit = self.sel.hit(x, y, handle);
-            if matches!(hit, Some(Mode::Edge(_))) || self.tool == Tool::Move {
+            if hit.is_none() && self.tool != Tool::Move {
+                // fora da área não dá para desenhar: quem clica aqui quer
+                // selecionar de novo, então passa para a ferramenta de seleção
+                self.tool = Tool::Move;
+                self.sel.press(rx, ry, Some(Mode::New), handle);
+            } else if matches!(hit, Some(Mode::Edge(_))) || self.tool == Tool::Move {
                 // redimensionar pelas bordas funciona com qualquer ferramenta
                 self.sel.press(rx, ry, None, handle);
             } else if self.tool == Tool::Text {
@@ -1253,6 +1427,12 @@ impl Overlay {
         let min = 3.0 * self.sel_ui();
         if self.sel.mode.is_some() {
             self.sel.release(min);
+            if let Some(p) = self.pick.take() {
+                if self.sel.rect.is_none() {
+                    self.sel.rect = Some(p);
+                }
+            }
+            self.update_hover();
         } else if let Some(a) = self.drawing.take() {
             let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
             for &(x, y) in &a.pts {
@@ -1268,6 +1448,21 @@ impl Overlay {
 
     /// Roda do mouse; `lines` > 0 é para cima.
     pub fn wheel(&mut self, lines: f64) {
+        if self.sel.rect.is_none() && self.sel.mode.is_none() && !self.hover_levels.is_empty() {
+            // antes de selecionar, a roda troca o destaque: para cima, maior
+            self.scroll_accum += lines;
+            let last = self.hover_levels.len() - 1;
+            while self.scroll_accum >= 1.0 {
+                self.scroll_accum -= 1.0;
+                self.hover_level = (self.hover_level + 1).min(last);
+            }
+            while self.scroll_accum <= -1.0 {
+                self.scroll_accum += 1.0;
+                self.hover_level = self.hover_level.saturating_sub(1);
+            }
+            self.redraw();
+            return;
+        }
         self.scroll_accum += lines;
         while self.scroll_accum >= 1.0 {
             self.scroll_accum -= 1.0;
@@ -1345,7 +1540,7 @@ impl Overlay {
                 _ if enter => self.commit_text(),
                 _ if ctrl && k.ch == Some('c') => {
                     self.commit_text();
-                    self.confirm();
+                    self.copy();
                     return;
                 }
                 _ if ctrl && k.ch == Some('u') => {
@@ -1379,8 +1574,10 @@ impl Overlay {
         );
         if named == Some(NamedKey::Escape) {
             self.close();
-        } else if enter || (ctrl && k.ch == Some('c')) {
+        } else if enter {
             self.confirm();
+        } else if ctrl && k.ch == Some('c') {
+            self.copy();
         } else if ctrl && k.ch == Some('u') {
             self.upload();
         } else if ctrl && k.ch == Some('z') {
@@ -1920,5 +2117,124 @@ mod tests {
         assert!(o.exit.is_none(), "Insert não confirma");
         o.hotkey_pressed();
         assert_eq!(o.exit, Some(Exit::Confirm));
+    }
+    #[test]
+    fn click_outside_switches_to_selection_tool() {
+        let mut o = overlay(800, 600);
+        drag(&mut o, (100.0, 100.0), (300.0, 300.0));
+        key_char(&mut o, 'a');
+        // arrastar fora da área cria uma seleção nova, não uma seta
+        drag(&mut o, (400.0, 400.0), (600.0, 550.0));
+        assert_eq!(o.tool, Tool::Move);
+        assert!(o.anns.is_empty());
+        assert_eq!(o.sel.rect, Some(R::new(400.0, 400.0, 200.0, 150.0)));
+        // um clique simples fora só troca a ferramenta e mantém a área
+        key_char(&mut o, 'p');
+        drag(&mut o, (10.0, 10.0), (10.0, 10.0));
+        assert_eq!(o.tool, Tool::Move);
+        assert_eq!(o.sel.rect, Some(R::new(400.0, 400.0, 200.0, 150.0)));
+        // dentro da área a ferramenta continua desenhando
+        key_char(&mut o, 'r');
+        drag(&mut o, (420.0, 420.0), (500.0, 500.0));
+        assert_eq!((o.tool, o.anns.len()), (Tool::Rect, 1));
+    }
+
+    #[test]
+    fn hover_highlight_click_and_wheel() {
+        let mut o = overlay(800, 600);
+        // "janela" escura com borda clara no meio da tela
+        let w = 800;
+        let data = o.base.as_ref().clone();
+        let mut base = data;
+        for y in 0..600u32 {
+            for x in 0..800u32 {
+                let i = ((y * w + x) * 4) as usize;
+                let inside = (200..600).contains(&x) && (150..450).contains(&y);
+                let c = if inside { 30 } else { 220 };
+                base.data_mut()[i..i + 4].copy_from_slice(&[c, c, c, 255]);
+            }
+        }
+        o.base = Arc::new(base);
+        o.pointer_moved(300.0, 300.0);
+        assert_eq!(o.hover_rect(), None, "sem detector, sem destaque");
+        o.set_detector(Detector::new(&o.base));
+        let win = R::new(200.0, 150.0, 400.0, 300.0);
+        assert_eq!(o.hover_rect(), Some(win));
+        // roda para cima: monitor inteiro; para baixo: volta
+        o.wheel(1.0);
+        assert_eq!(o.hover_rect(), Some(R::new(0.0, 0.0, 800.0, 600.0)));
+        o.wheel(-1.0);
+        assert_eq!(o.hover_rect(), Some(win));
+        let width = o.width;
+        // clique sem arrastar seleciona o destaque
+        o.press(MouseButton::Left);
+        o.release(MouseButton::Left);
+        assert_eq!(o.sel.rect, Some(win));
+        assert_eq!(o.width, width, "a roda não mexeu na espessura");
+        assert_eq!(o.hover_rect(), None);
+        // botão direito recomeça e o destaque volta
+        o.press(MouseButton::Right);
+        assert_eq!(o.hover_rect(), Some(win));
+        // arrastar continua criando uma área livre
+        drag(&mut o, (250.0, 200.0), (350.0, 260.0));
+        assert_eq!(o.sel.rect, Some(R::new(250.0, 200.0, 100.0, 60.0)));
+    }
+
+    #[test]
+    fn ctrl_c_copies_and_enter_confirms() {
+        let mut o = overlay(400, 300);
+        drag(&mut o, (10.0, 10.0), (100.0, 100.0));
+        o.mods = ModifiersState::CONTROL;
+        key_char(&mut o, 'c');
+        assert_eq!(o.exit, Some(Exit::Copy));
+        let mut o = overlay(400, 300);
+        o.auto_upload = true;
+        drag(&mut o, (10.0, 10.0), (100.0, 100.0));
+        assert!(o.tooltip(Item::Ok).contains("vkdl"));
+        key_named(&mut o, NamedKey::Enter);
+        assert_eq!(o.exit, Some(Exit::Confirm));
+    }
+    /// Gera `target/overlay-snapshots/hover.png` (destaque antes de selecionar).
+    #[test]
+    fn hover_snapshot() {
+        let (w, h) = (900u32, 560u32);
+        let mut base = Pixmap::new(w, h).unwrap();
+        base.fill(tiny_skia::Color::from_rgba8(70, 110, 160, 255));
+        let mut fill = |x: f32, y: f32, ww: f32, hh: f32, c: [f32; 3]| {
+            draw::fill(
+                &mut base,
+                draw::rect_path(x, y, ww, hh),
+                c,
+                1.0,
+                Transform::identity(),
+            );
+        };
+        fill(120.0, 80.0, 600.0, 380.0, [0.97, 0.97, 0.98]); // janela
+        fill(120.0, 80.0, 600.0, 36.0, [0.88, 0.88, 0.90]); // barra de título
+        fill(150.0, 150.0, 260.0, 40.0, [1.0, 1.0, 1.0]); // campo
+        fill(150.0, 150.0, 260.0, 1.0, [0.6, 0.6, 0.65]);
+        fill(150.0, 189.0, 260.0, 1.0, [0.6, 0.6, 0.65]);
+        fill(150.0, 150.0, 1.0, 40.0, [0.6, 0.6, 0.65]);
+        fill(409.0, 150.0, 1.0, 40.0, [0.6, 0.6, 0.65]);
+        fill(450.0, 150.0, 120.0, 40.0, [0.20, 0.55, 1.0]); // botão
+        let mons = vec![Mon {
+            img: R::new(0.0, 0.0, w as f32, h as f32),
+            ui: 1.0,
+        }];
+        let mut o = Overlay::new(base, mons, &Config::default());
+        o.set_detector(Detector::new(&o.base));
+        o.pointer_moved(250.0, 170.0);
+        assert_eq!(o.hover_rect(), Some(R::new(151.0, 151.0, 258.0, 38.0)));
+        let dim = make_dim_background(&o.base, o.mons[0].img, w, h);
+        let mut frame = Pixmap::new(w, h).unwrap();
+        o.render_window(0, &mut frame, &dim);
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target/overlay-snapshots");
+        std::fs::create_dir_all(&dir).unwrap();
+        frame.save_png(dir.join("hover.png")).unwrap();
+        o.wheel(1.0);
+        // próximo nível: a janela inteira, sem caixas "emendadas"
+        assert_eq!(o.hover_rect(), Some(R::new(120.0, 116.0, 600.0, 344.0)));
+        o.render_window(0, &mut frame, &dim);
+        frame.save_png(dir.join("hover-up.png")).unwrap();
     }
 }

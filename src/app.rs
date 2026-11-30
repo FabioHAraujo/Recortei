@@ -1,8 +1,12 @@
 //! Aplicativo: fica na bandeja, recebe pedidos de captura e gerencia as
 //! janelas de sobreposição (uma por monitor) sobre o screenshot congelado.
 
+use std::collections::HashSet;
 use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use softbuffer::{Context, Surface};
@@ -19,11 +23,13 @@ use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::window::{CursorIcon, Fullscreen, Window, WindowId, WindowLevel};
 
 use crate::config::{save_dir, uploads_file, Config};
+use crate::detect::{Detector, WinRect};
+use crate::gallery::{self, Entry};
 use crate::hotkey::{self, Hotkey, Recorded, Status};
 use crate::output::{self, Clipboard};
 use crate::overlay::{make_dim_background, to_xrgb, Exit, KeyInput, Mon, Overlay, R};
 use crate::platform;
-use crate::settings::{self, Action, SettingsWindow};
+use crate::settings::{self, Action, SettingsWindow, Tone};
 use crate::upload;
 
 #[cfg_attr(windows, allow(dead_code))]
@@ -51,7 +57,17 @@ pub enum UserEvent {
     /// Outra instância foi aberta sem argumentos.
     Hello,
     Warn(String, String),
-    Shot(Result<Pixmap, String>),
+    Shot(Result<Shot, String>),
+    /// Bordas do screenshot calculadas (número da captura, detector).
+    Detected(u64, Detector),
+    /// Galeria: lista lida (geração da leitura, itens).
+    GalleryList(u64, Vec<Entry>),
+    /// Galeria: miniatura pronta (geração, chave do item, imagem).
+    GalleryThumb(u64, String, Pixmap),
+    /// Galeria: fim do envio de um recorte (chave, link ou erro).
+    GalleryUploaded(String, Result<String, String>),
+    /// Galeria: fim de uma exclusão (chave, mensagem ou erro).
+    GalleryDeleted(String, Result<String, String>),
     /// Fim do envio para a nuvem: link (ou erro) e onde a cópia local foi salva.
     Uploaded(Result<String, String>, Result<std::path::PathBuf, String>),
     /// Versão nova já baixada, conferida e trocada no disco (versão, executável).
@@ -60,6 +76,13 @@ pub enum UserEvent {
     UpdateAvailable(String),
     /// Menu da bandeja "Reiniciar para atualizar".
     Restart,
+}
+
+/// Resultado de uma captura: a imagem de todos os monitores e, quando o
+/// sistema informa, onde estavam as janelas (px da imagem).
+pub struct Shot {
+    pub image: Pixmap,
+    pub windows: Vec<WinRect>,
 }
 
 /// Uma janela de sobreposição, cobrindo um monitor.
@@ -75,6 +98,8 @@ struct Win {
 }
 
 struct Session {
+    /// Número da captura, para descartar resultados de capturas antigas.
+    id: u64,
     ov: Overlay,
     wins: Vec<Win>,
     cursor: CursorIcon,
@@ -111,6 +136,12 @@ pub struct App {
     started: bool,
     /// Executável já atualizado, aberto pelo "Reiniciar para atualizar".
     update_exe: Option<std::path::PathBuf>,
+    /// Contador de capturas (ver [`Session::id`]).
+    shots: u64,
+    /// Geração da leitura da Galeria; muda para cancelar a anterior.
+    gallery_gen: Arc<AtomicU64>,
+    /// Até qual item da Galeria gerar miniaturas (os visíveis + folga).
+    gallery_want: Arc<AtomicUsize>,
 }
 
 pub fn run(server: platform::Server, startup: Startup) -> Result<(), String> {
@@ -151,6 +182,9 @@ pub fn run(server: platform::Server, startup: Startup) -> Result<(), String> {
         wayland: false,
         started: false,
         update_exe: None,
+        shots: 0,
+        gallery_gen: Arc::new(AtomicU64::new(0)),
+        gallery_want: Arc::new(AtomicUsize::new(0)),
     };
     event_loop.run_app(&mut app).map_err(|e| e.to_string())
 }
@@ -223,6 +257,7 @@ impl App {
         model.gnome = cfg!(target_os = "linux");
         model.snipping = platform::snipping_tool_owns_print_screen();
         model.snipping_fixed = self.snipping_fixed;
+        model.auto_upload = self.cfg.auto_upload();
         match SettingsWindow::open(el, context, model) {
             Ok(w) => self.settings = Some(w),
             Err(e) => {
@@ -288,7 +323,29 @@ impl App {
                     }
                 }
             }
+            Action::SetAutoUpload(on) => self.cfg.set_auto_upload(on),
+            Action::LoadGallery => self.reload_gallery(),
+            Action::CopyLink(url) => {
+                let r = self.clipboard.set_text(&url);
+                self.gallery_msg(match r {
+                    Ok(()) => (Tone::Ok, format!("Link copiado: {url}")),
+                    Err(e) => (Tone::Error, format!("Link não copiado: {e}")),
+                });
+            }
+            Action::CopyImage(path) => {
+                let r = std::fs::read(&path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|d| Pixmap::decode_png(&d).map_err(|e| e.to_string()))
+                    .and_then(|pm| self.clipboard.set_image(&pm));
+                self.gallery_msg(match r {
+                    Ok(()) => (Tone::Ok, "Imagem copiada.".to_string()),
+                    Err(e) => (Tone::Error, format!("Imagem não copiada: {e}")),
+                });
+            }
+            Action::Upload(path) => self.gallery_upload(path),
+            Action::Delete { key, path, upload } => self.gallery_delete(key, path, upload),
             Action::Close => {
+                self.gallery_gen.fetch_add(1, Ordering::SeqCst);
                 if let Some(w) = self.settings.take() {
                     if w.recording() {
                         if let Some(h) = &self.hotkeys {
@@ -298,6 +355,119 @@ impl App {
                 }
             }
         }
+    }
+
+    // -- Galeria
+    /// Lê a pasta e o registro de envios numa thread e depois gera as
+    /// miniaturas que faltam (as de `have` já estão na janela).
+    fn load_gallery(&mut self, have: HashSet<String>) {
+        let gen = self.gallery_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let cur = self.gallery_gen.clone();
+        let want = self.gallery_want.clone();
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let entries = gallery::scan();
+            let todo: Vec<(usize, String, PathBuf)> = entries
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| !have.contains(&e.key()))
+                .filter_map(|(i, e)| Some((i, e.key(), e.path.clone()?)))
+                .collect();
+            let _ = proxy.send_event(UserEvent::GalleryList(gen, entries));
+            let (tw, th) = settings::thumb_size();
+            for (i, key, path) in todo {
+                // espera o item ficar perto da área visível
+                while i >= want.load(Ordering::SeqCst) {
+                    if cur.load(Ordering::SeqCst) != gen {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(80));
+                }
+                if cur.load(Ordering::SeqCst) != gen {
+                    return; // janela fechada ou leitura mais nova
+                }
+                if let Some(pm) = gallery::thumbnail(&path, tw, th) {
+                    let _ = proxy.send_event(UserEvent::GalleryThumb(gen, key, pm));
+                }
+            }
+        });
+    }
+
+    /// Relê a lista mantendo as miniaturas já carregadas.
+    fn reload_gallery(&mut self) {
+        let Some(w) = &self.settings else { return };
+        self.gallery_want
+            .store(w.model.wanted_thumbs().max(16), Ordering::SeqCst);
+        let have = w
+            .model
+            .gallery
+            .items
+            .iter()
+            .filter(|i| i.thumb.is_some())
+            .map(|i| i.entry.key())
+            .collect();
+        self.load_gallery(have);
+    }
+
+    fn gallery_msg(&mut self, (tone, msg): (Tone, String)) {
+        if let Some(w) = &mut self.settings {
+            w.update(|m| m.set_msg(tone, msg));
+        }
+    }
+
+    fn gallery_upload(&mut self, path: PathBuf) {
+        let key = path.to_string_lossy().into_owned();
+        if let Some(w) = &mut self.settings {
+            w.update(|m| m.set_busy(&key, Some("Enviando…")));
+        }
+        let proxy = self.proxy.clone();
+        let base = self.cfg.upload_url();
+        let api_key = self.cfg.upload_api_key();
+        std::thread::spawn(move || {
+            let name = path
+                .file_name()
+                .map_or("recorte.png".into(), |n| n.to_string_lossy().into_owned());
+            let result = std::fs::read(&path)
+                .map_err(|e| format!("erro lendo {}: {e}", path.display()))
+                .and_then(|png| upload::vkdl(&png, &name, &base, api_key.as_deref()))
+                .map(|up| {
+                    if let Err(e) = log_upload(&up, Some(&path)) {
+                        eprintln!("Erro registrando o envio: {e}");
+                    }
+                    up.url
+                });
+            let _ = proxy.send_event(UserEvent::GalleryUploaded(key, result));
+        });
+    }
+
+    fn gallery_delete(&mut self, key: String, path: Option<PathBuf>, up: Option<upload::Uploaded>) {
+        if let Some(w) = &mut self.settings {
+            w.update(|m| m.set_busy(&key, Some("Excluindo…")));
+        }
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let result = (|| {
+                if let Some(u) = &up {
+                    // primeiro o servidor: se falhar, a cópia local continua
+                    upload::delete(&u.delete_url, &u.delete_token)
+                        .map_err(|e| format!("Não foi possível excluir do vkdl.link: {e}"))?;
+                    if let Err(e) = gallery::log_deleted(&u.url) {
+                        eprintln!("Erro registrando a exclusão: {e}");
+                    }
+                }
+                if let Some(p) = &path {
+                    std::fs::remove_file(p)
+                        .map_err(|e| format!("Não foi possível excluir {}: {e}", p.display()))?;
+                }
+                Ok(match (&up, &path) {
+                    (Some(_), Some(_)) => "Excluído do vkdl.link e do disco.",
+                    (Some(_), None) => "Excluído do vkdl.link.",
+                    _ => "Excluído do disco.",
+                }
+                .to_string())
+            })();
+            let _ = proxy.send_event(UserEvent::GalleryDeleted(key, result));
+        });
     }
 
     fn on_hotkey_status(&mut self, status: Status) {
@@ -347,7 +517,11 @@ impl App {
         self.capturer.request();
     }
 
-    fn open_overlay(&mut self, el: &ActiveEventLoop, shot: Pixmap) {
+    fn open_overlay(&mut self, el: &ActiveEventLoop, shot: Shot) {
+        let Shot {
+            image: shot,
+            windows,
+        } = shot;
         let Some(context) = &self.context else { return };
         let monitors: Vec<MonitorHandle> = el.available_monitors().collect();
         let mut wins = Vec::new();
@@ -365,8 +539,18 @@ impl App {
             return;
         }
         let mons = compute_mons(&wins, shot.width(), self.wayland);
-        let ov = Overlay::new(shot, mons, &self.cfg);
+        let mut ov = Overlay::new(shot, mons, &self.cfg);
+        ov.set_windows(windows);
+        self.shots += 1;
+        let id = self.shots;
+        // bordas para o destaque sob o mouse, sem atrasar a abertura
+        let base = ov.base.clone();
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let _ = proxy.send_event(UserEvent::Detected(id, Detector::new(&base)));
+        });
         self.session = Some(Session {
+            id,
             ov,
             wins,
             cursor: CursorIcon::Crosshair,
@@ -463,9 +647,11 @@ impl App {
             return;
         };
         self.cfg.remember(s.ov.tool.id(), s.ov.color, s.ov.width);
-        if exit == Exit::Cancel {
-            return;
-        }
+        let exit = match exit {
+            Exit::Cancel => return,
+            Exit::Confirm if self.cfg.auto_upload() => Exit::Upload,
+            e => e,
+        };
         let Some(pm) = s.ov.render_output() else {
             return;
         };
@@ -514,7 +700,7 @@ impl App {
                 .map_err(|e| format!("erro gerando o PNG: {e}"))
                 .and_then(|png| upload::vkdl(&png, &name, &base, api_key.as_deref()))
                 .map(|up| {
-                    if let Err(e) = log_upload(&up) {
+                    if let Err(e) = log_upload(&up, saved.as_deref().ok()) {
                         eprintln!(
                             "Erro registrando o envio em {}: {e}",
                             uploads_file().display()
@@ -733,6 +919,61 @@ impl ApplicationHandler<UserEvent> for App {
             ),
             UserEvent::Warn(title, body) => output::notify(&title, &body),
             UserEvent::Uploaded(result, saved) => self.upload_done(result, saved),
+            UserEvent::GalleryList(gen, entries) => {
+                if gen == self.gallery_gen.load(Ordering::SeqCst) {
+                    if let Some(w) = &mut self.settings {
+                        w.update(|m| m.set_entries(entries));
+                    }
+                }
+            }
+            UserEvent::GalleryThumb(gen, key, pm) => {
+                if gen == self.gallery_gen.load(Ordering::SeqCst) {
+                    if let Some(w) = &mut self.settings {
+                        w.update(|m| m.set_thumb(&key, pm));
+                    }
+                }
+            }
+            UserEvent::GalleryUploaded(key, result) => {
+                if let Some(w) = &mut self.settings {
+                    w.update(|m| m.set_busy(&key, None));
+                }
+                let msg = match result {
+                    Ok(url) => match self.clipboard.set_text(&url) {
+                        Ok(()) => (Tone::Ok, format!("Enviado e link copiado: {url}")),
+                        Err(e) => (
+                            Tone::Warn,
+                            format!("Enviado ({url}), link não copiado: {e}"),
+                        ),
+                    },
+                    Err(e) => (Tone::Error, format!("Falha ao enviar: {e}")),
+                };
+                if self.settings.is_some() {
+                    self.gallery_msg(msg);
+                    self.reload_gallery();
+                } else {
+                    output::notify("Recortei", &msg.1);
+                }
+            }
+            UserEvent::GalleryDeleted(key, result) => {
+                if let Some(w) = &mut self.settings {
+                    w.update(|m| m.set_busy(&key, None));
+                }
+                let msg = match result {
+                    Ok(m) => (Tone::Ok, m),
+                    Err(e) => (Tone::Error, e),
+                };
+                if self.settings.is_some() {
+                    self.gallery_msg(msg);
+                    self.reload_gallery();
+                } else if msg.0 == Tone::Error {
+                    output::notify("Recortei", &msg.1);
+                }
+            }
+            UserEvent::Detected(id, d) => {
+                if let Some(s) = self.session.as_mut().filter(|s| s.id == id) {
+                    s.ov.set_detector(d);
+                }
+            }
             UserEvent::UpdateReady(version, exe) => {
                 self.update_exe = Some(exe);
                 if let Some(t) = &mut self.tray {
@@ -767,7 +1008,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Shot(result) => {
                 self.busy_since = None;
                 match result {
-                    Ok(pm) if self.session.is_none() => self.open_overlay(el, pm),
+                    Ok(shot) if self.session.is_none() => self.open_overlay(el, shot),
                     Ok(_) => {}
                     Err(e) => output::notify("Falha ao capturar a tela", &e),
                 }
@@ -778,7 +1019,10 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn window_event(&mut self, _el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         if let Some(w) = self.settings.as_mut().filter(|w| w.id() == id) {
-            if let Some(action) = w.event(event) {
+            let action = w.event(event);
+            self.gallery_want
+                .store(w.model.wanted_thumbs(), Ordering::SeqCst);
+            if let Some(action) = action {
                 self.settings_action(action);
             }
             return;
@@ -894,7 +1138,7 @@ fn is_hotkey(
 
 /// Acrescenta uma linha em `uploads.jsonl` com o link e os dados para apagar
 /// o arquivo depois (`DELETE delete_url` com `X-Delete-Token`).
-fn log_upload(up: &upload::Uploaded) -> std::io::Result<()> {
+fn log_upload(up: &upload::Uploaded, local: Option<&Path>) -> std::io::Result<()> {
     let path = uploads_file();
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -904,23 +1148,28 @@ fn log_upload(up: &upload::Uploaded) -> std::io::Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600); // tem os tokens de apagar
     let mut f = opts.open(path)?;
-    write_record(&mut f, up, &chrono::Local::now().to_rfc3339())
+    write_record(&mut f, up, local, &chrono::Local::now().to_rfc3339())
 }
 
 /// Escreve o registro inteiro (JSON + `\n`) com uma única chamada `write`.
 /// Com `O_APPEND`, isso evita que uploads simultâneos (threads ou processos)
 /// intercalem pedaços das linhas e corrompam o `uploads.jsonl`.
+/// `local` é a cópia salva em `Imagens/Recortei` (liga o envio à Galeria).
 fn write_record<W: std::io::Write>(
     w: &mut W,
     up: &upload::Uploaded,
+    local: Option<&Path>,
     created_at: &str,
 ) -> std::io::Result<()> {
-    let line = serde_json::json!({
+    let mut line = serde_json::json!({
         "url": up.url,
         "delete_url": up.delete_url,
         "delete_token": up.delete_token,
         "created_at": created_at,
     });
+    if let Some(p) = local {
+        line["path"] = serde_json::Value::from(p.to_string_lossy());
+    }
     let mut buf = serde_json::to_vec(&line)?;
     buf.push(b'\n');
     w.write_all(&buf)
@@ -982,7 +1231,14 @@ mod tests {
             calls: 0,
             data: Vec::new(),
         };
-        write_record(&mut w, &sample_upload(), "2026-11-18T10:00:00-03:00").unwrap();
+        let local = Path::new("/tmp/Recorte_x.png");
+        write_record(
+            &mut w,
+            &sample_upload(),
+            Some(local),
+            "2026-11-18T10:00:00-03:00",
+        )
+        .unwrap();
         assert_eq!(w.calls, 1, "o registro deve ir numa única write()");
         assert_eq!(w.data.last(), Some(&b'\n'));
         assert_eq!(w.data.iter().filter(|&&c| c == b'\n').count(), 1);
@@ -990,6 +1246,7 @@ mod tests {
         assert_eq!(v["url"], "https://vkdl.link/abc123.png");
         assert_eq!(v["delete_token"], "tok\"en\\com-escape");
         assert_eq!(v["created_at"], "2026-11-18T10:00:00-03:00");
+        assert_eq!(v["path"], "/tmp/Recorte_x.png");
     }
 
     #[cfg(unix)]
@@ -1011,7 +1268,7 @@ mod tests {
                             .append(true)
                             .open(&path)
                             .unwrap();
-                        write_record(&mut f, &up, &format!("{t}-{i}")).unwrap();
+                        write_record(&mut f, &up, None, &format!("{t}-{i}")).unwrap();
                     }
                 })
             })

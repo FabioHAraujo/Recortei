@@ -20,10 +20,12 @@ Captura de área com anotações, inspirada no ShareX: leve, nativa e open sourc
 
 ## Por que o Recortei
 
+- **Aponte e clique.** Antes de arrastar, o Recortei já destaca o que está sob o mouse (janela, painel, campo, botão, imagem); um clique recorta aquilo e a roda do mouse alterna entre o elemento e o que o contém.
 - **Uma tecla e pronto.** **PrintScreen** abre a captura de qualquer lugar, no Windows e no Linux. Prefere outra? Troque em **Configurações**, no ícone da bandeja.
 - **Nove ferramentas de anotação**: caneta, linha, seta, retângulo, elipse, texto, marca-texto, pixelizar e numeração, cada uma com a sua tecla.
 - **Copia e salva de uma vez.** Enter coloca a imagem na área de transferência e grava um PNG em `Imagens/Recortei`.
-- **Link em um atalho.** Ctrl+U envia o recorte para o [vkdl.link](https://vkdl.link) e já copia o link.
+- **Link em um atalho.** Ctrl+U envia o recorte para o [vkdl.link](https://vkdl.link) e já copia o link. Se preferir, ligue o **envio automático** e todo recorte vira link.
+- **Galeria** nas Configurações: clique copia o link, o botão do meio envia e o botão direito exclui do vkdl.link, do disco ou dos dois.
 - **Vários monitores**, com uma janela de seleção por tela e suporte a telas HiDPI.
 - **Leve de verdade.** Um executável só, com menos de 10 MB, sem runtime para instalar e sem conta para criar.
 - **Funciona offline.** Nada sai do seu computador a não ser que você peça o envio.
@@ -129,15 +131,17 @@ A partir da 0.1.1, o Recortei se atualiza sozinho, sem passar pelo instalador. P
 ## Uso
 
 1. Aperte **PrintScreen** (ou o atalho que você escolheu) e arraste para selecionar a área. Funciona com vários monitores.
+   - **Destaque automático:** passe o mouse e o que estiver embaixo fica marcado (janela, painel, campo, botão, imagem…). Um **clique sem arrastar** seleciona o destaque; a **roda do mouse** troca para o elemento maior que o contém (para cima) ou volta para o menor (para baixo). As regiões vêm das bordas da própria imagem, em qualquer sistema; no Windows, entram também as janelas e os controles informados pelo sistema.
+   - **Clicar fora da área** com qualquer ferramenta de desenho troca para a ferramenta **Selecionar** e começa uma seleção nova (fora da área não dá para desenhar). Um clique simples, sem arrastar, mantém a área atual.
 2. Anote com a barra de ferramentas que aparece logo abaixo da seleção.
-3. **Enter**, **Ctrl+C**, **duplo clique** dentro da área ou o atalho de captura de novo: copia a imagem para a área de transferência e salva em `Imagens/Recortei`.
+3. **Enter**, **Ctrl+C**, **duplo clique** dentro da área ou o atalho de captura de novo: copia a imagem para a área de transferência e salva em `Imagens/Recortei`. Com o **envio automático** ligado, Enter, duplo clique, o botão ✓ e o atalho enviam para o vkdl.link (como o Ctrl+U); o **Ctrl+C** continua copiando a imagem.
 4. **Botão da nuvem** (ou **Ctrl+U**): envia o recorte para o [vkdl.link](https://vkdl.link), copia o link e também salva uma cópia em `Imagens/Recortei`.
 
 Os arquivos são salvos como `Recorte_AAAA-MM-DD_HH-MM-SS.png` na pasta de imagens do sistema (por exemplo, `~/Imagens/Recortei` no Linux e `C:\Users\<você>\Pictures\Recortei` no Windows).
 
 ### Trocar o atalho
 
-Abra **Configurações…** no ícone da bandeja (ou rode `recortei --settings`). A janela mostra o atalho atual e sugestões prontas: **PrintScreen**, **Insert**, **Ctrl+Shift+S**, **Alt+PrintScreen**, **Ctrl+PrintScreen** e **Pause**. Para outra combinação, clique em **Gravar outra combinação** e aperte as teclas (Esc cancela).
+Abra **Configurações…** no ícone da bandeja (ou rode `recortei --settings`). A aba **Geral** mostra o atalho atual e sugestões prontas: **PrintScreen**, **Insert**, **Ctrl+Shift+S**, **Alt+PrintScreen**, **Ctrl+PrintScreen** e **Pause**. Para outra combinação, clique em **Gravar outra combinação** e aperte as teclas (Esc cancela).
 
 - Valem Ctrl, Alt, Shift e Super com PrintScreen, Insert, Pause, ScrollLock, Home, End, PageUp, PageDown, Delete, F1 a F24, letras ou números. Letras e números precisam de Ctrl, Alt ou Super, para não atrapalhar a digitação.
 - A troca vale na hora e fica salva. Embaixo, a janela diz se o atalho está ativo ou o que impede: outro programa usando a tecla (Windows), a Ferramenta de Captura na Print Screen (Windows 11) ou, fora do GNOME, o atalho que você precisa criar no seu ambiente.
@@ -148,7 +152,7 @@ Abra **Configurações…** no ícone da bandeja (ou rode `recortei --settings`)
 
 | Tecla | Ferramenta | Para quê |
 |:---:|---|---|
-| <kbd>V</kbd> | Mover | Ajusta e reposiciona a área selecionada |
+| <kbd>V</kbd> | Selecionar | Seleciona, ajusta e reposiciona a área (clicar fora da área com outra ferramenta já volta para ela) |
 | <kbd>P</kbd> | Caneta | Desenho livre |
 | <kbd>L</kbd> | Linha | Retas (Shift trava em 45°) |
 | <kbd>A</kbd> | Seta | Aponta o que importa |
@@ -164,10 +168,12 @@ Abra **Configurações…** no ícone da bandeja (ou rode `recortei --settings`)
 | Atalho | Ação |
 |---|---|
 | <kbd>PrintScreen</kbd> (ou o atalho escolhido) | Abre a captura; com a captura aberta, confirma |
-| <kbd>Enter</kbd> ou <kbd>Ctrl</kbd>+<kbd>C</kbd> | Copia a imagem e salva em `Imagens/Recortei` |
+| <kbd>Enter</kbd> | Copia a imagem e salva em `Imagens/Recortei` (com envio automático: envia e copia o link) |
+| <kbd>Ctrl</kbd>+<kbd>C</kbd> | Copia a imagem e salva, sempre |
 | <kbd>Ctrl</kbd>+<kbd>U</kbd> | Envia para o vkdl.link e copia o link |
 | <kbd>1</kbd> a <kbd>7</kbd> | Troca a cor |
-| Roda do mouse ou <kbd>+</kbd> / <kbd>−</kbd> | Espessura |
+| Roda do mouse ou <kbd>+</kbd> / <kbd>−</kbd> | Espessura (antes de selecionar, a roda troca o destaque: maior/menor) |
+| Clique sem arrastar (antes de selecionar) | Seleciona o destaque sob o mouse |
 | <kbd>Shift</kbd> ao arrastar | Linhas em 45°, quadrados e círculos |
 | <kbd>Ctrl</kbd>+<kbd>Z</kbd> | Desfazer |
 | <kbd>Ctrl</kbd>+<kbd>Y</kbd> ou <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd> | Refazer |
@@ -181,7 +187,7 @@ Abra **Configurações…** no ícone da bandeja (ou rode `recortei --settings`)
 ```text
 recortei              inicia na bandeja
 recortei --capture    captura agora (inicia o app se não estiver rodando)
-recortei --settings   abre as Configurações (atalho de captura)
+recortei --settings   abre as Configurações (atalho, envio automático e Galeria)
 recortei --quit       encerra a instância em execução
 recortei --setup      Linux: configura autostart, o atalho de captura no GNOME e permissão do portal
 recortei --unsetup    Linux: tira o início automático e o atalho do GNOME e devolve os atalhos de captura do GNOME (use ao desinstalar)
@@ -205,6 +211,7 @@ As preferências ficam em `config.json`:
 | `tool`, `color`, `width` | (a última usada) | Ferramenta, cor e espessura, salvas automaticamente |
 | `upload_url` | `https://vkdl.link` | Origem do servidor de envio; o envio vai para `<upload_url>/v1/upload` |
 | `upload_api_key` | (vazia) | Chave de API opcional, enviada como `Authorization: Bearer`. Sem ela, o envio é anônimo |
+| `auto_upload` | `false` | Envio automático: a ação padrão da captura (Enter, duplo clique, ✓, atalho) envia para o vkdl.link. Ligue em **Configurações → Geral → Enviar sempre para o vkdl.link** |
 | `hotkey` | `PrintScreen` | Atalho de captura, como `Insert`, `Ctrl+Shift+S` ou `Alt+PrintScreen`. Troque pela janela de Configurações, que aplica na hora (no GNOME, o atalho do sistema prevalece e é adotado ao abrir) |
 | `linux_setup_done` | (automático) | Linux: indica que a configuração da primeira execução já foi feita |
 | `gnome_saved_bindings` | (automático) | Linux: listas originais dos atalhos de captura do GNOME, para devolver depois |
@@ -226,7 +233,18 @@ O botão da nuvem (ou **Ctrl+U**) envia o recorte para o [vkdl.link](https://vkd
 - **Envios anônimos não têm prazo de retenção garantido**: quando o espaço acaba, os mais antigos são removidos primeiro.
 - Dá para usar um servidor próprio compatível trocando o `upload_url`.
 
-Cada envio acrescenta uma linha em `uploads.jsonl`, na mesma pasta do `config.json`, com `url`, `delete_url`, `delete_token` e `created_at`. Para apagar um arquivo enviado:
+**Envio automático:** em **Configurações → Geral**, ligue **Enviar sempre para o vkdl.link**. A partir daí, Enter, duplo clique, o botão ✓ e o atalho de captura enviam o recorte e copiam o link; o Ctrl+C continua copiando a imagem. Uma cópia local é salva do mesmo jeito.
+
+### Galeria
+
+A aba **Galeria** das Configurações mostra os recortes de `Imagens/Recortei` (os mais novos primeiro) e os enviados, marcados com o ícone da nuvem:
+
+- **Clique:** copia o link, se o recorte foi enviado; se não, copia a imagem.
+- **Botão do meio:** envia para o vkdl.link (se ainda não foi enviado) e copia o link.
+- **Botão direito:** menu com **Excluir do vkdl.link**, **Excluir do disco** e **Excluir do vkdl.link e do disco**, além de copiar o link ou a imagem e enviar. Um recorte apagado só do disco continua na galeria como "Só no vkdl.link", para você ainda poder copiar o link ou excluí-lo do servidor.
+- A roda do mouse rola a lista; as miniaturas são geradas conforme aparecem.
+
+Cada envio acrescenta uma linha em `uploads.jsonl`, na mesma pasta do `config.json`, com `url`, `delete_url`, `delete_token`, `created_at` e `path` (a cópia local, que liga o envio à Galeria; registros de versões antigas sem `path` são ligados ao arquivo pelo horário). Excluir pela Galeria acrescenta uma linha `{"deleted_url": …}`. Para apagar um arquivo enviado sem a Galeria:
 
 ```bash
 curl -X DELETE -H "X-Delete-Token: <delete_token>" <delete_url>
@@ -255,10 +273,12 @@ Onde está cada parte:
 | `src/overlay.rs` | Seleção, ferramentas, barra e atalhos |
 | `src/draw.rs`, `src/text.rs` | Desenho das anotações e do texto |
 | `src/output.rs` | Área de transferência, PNG e notificações |
-| `src/upload.rs` | Envio para o vkdl.link |
+| `src/upload.rs` | Envio para o vkdl.link e exclusão |
+| `src/detect.rs` | Destaque sob o mouse: bordas do screenshot e janelas do sistema |
+| `src/gallery.rs` | Galeria: recortes salvos, envios registrados e miniaturas |
 | `src/config.rs` | `config.json` e pasta dos recortes |
 | `src/hotkey.rs` | Atalho de captura: leitura, conversões e gravação |
-| `src/settings/` | Janela de Configurações |
+| `src/settings/` | Janela de Configurações (abas Geral e Galeria) |
 | `src/setup.rs`, `src/gnome.rs` | `--setup` e `--unsetup`; atalho do GNOME e atalhos de captura do sistema |
 | `src/platform/` | Partes específicas de cada sistema |
 | `packaging/` | Ícones, instalador do Windows, pacotes Linux e PKGBUILD do Arch |

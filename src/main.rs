@@ -12,7 +12,9 @@
 
 mod app;
 mod config;
+mod detect;
 mod draw;
+mod gallery;
 #[cfg(target_os = "linux")]
 mod gnome;
 mod hotkey;
@@ -32,7 +34,7 @@ Uso: recortei [opção]
   (sem opção)   inicia na bandeja; o atalho configurado (padrão:
                 PrintScreen) captura
   --capture     captura agora (inicia o app se não estiver rodando)
-  --settings    abre as Configurações (atalho de captura)
+  --settings    abre as Configurações (atalho, envio automático e Galeria)
   --quit        encerra a instância em execução
   --setup       Linux: configura início automático, o atalho configurado
                 (padrão: PrintScreen) no GNOME e permissão do portal de

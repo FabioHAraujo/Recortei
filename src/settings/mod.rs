@@ -1,4 +1,5 @@
-//! Janela "Configurações do Recortei": escolher o atalho de captura.
+//! Janela "Configurações do Recortei": aba Geral (atalho de captura e envio
+//! automático para o vkdl.link) e aba Galeria (recortes salvos e enviados).
 //!
 //! - `mod.rs` (este): estado e regras (teclado, botões, textos de situação),
 //!   sem winit, testável;
@@ -10,11 +11,19 @@ mod window;
 
 pub use self::window::SettingsWindow;
 
-use self::view::{Btn, Tone, View};
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use tiny_skia::Pixmap;
+
+pub use self::view::{thumb_size, Tab, Tone};
+use self::view::{Btn, GalleryCell, View};
+use crate::gallery::Entry;
 use crate::hotkey::{self, Hotkey, Recorded, Status};
+use crate::upload::Uploaded;
 
 /// O que a janela pede ao app.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Action {
     /// Salvar e aplicar já (Windows registra de novo; GNOME troca a tecla).
     Apply(Hotkey),
@@ -24,7 +33,100 @@ pub enum Action {
     StopRecording,
     /// "Desativar no Windows" (Ferramenta de Captura na tecla Print Screen).
     FixSnipping,
+    /// Liga/desliga o envio automático para o vkdl.link.
+    SetAutoUpload(bool),
+    /// Abriu a Galeria: ler a pasta e gerar as miniaturas.
+    LoadGallery,
+    CopyLink(String),
+    CopyImage(PathBuf),
+    Upload(PathBuf),
+    /// Excluir do servidor (`upload`) e/ou do disco (`path`).
+    Delete {
+        key: String,
+        path: Option<PathBuf>,
+        upload: Option<Uploaded>,
+    },
     Close,
+}
+
+/// Opções do menu do botão direito na Galeria.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MenuOpt {
+    CopyLink,
+    CopyImage,
+    Upload,
+    DeleteRemote,
+    DeleteLocal,
+    DeleteBoth,
+}
+
+impl MenuOpt {
+    pub fn label(self) -> &'static str {
+        match self {
+            MenuOpt::CopyLink => "Copiar link",
+            MenuOpt::CopyImage => "Copiar imagem",
+            MenuOpt::Upload => "Enviar para o vkdl.link",
+            MenuOpt::DeleteRemote => "Excluir do vkdl.link",
+            MenuOpt::DeleteLocal => "Excluir do disco",
+            MenuOpt::DeleteBoth => "Excluir do vkdl.link e do disco",
+        }
+    }
+
+    pub fn danger(self) -> bool {
+        matches!(
+            self,
+            MenuOpt::DeleteRemote | MenuOpt::DeleteLocal | MenuOpt::DeleteBoth
+        )
+    }
+
+    /// Opções que fazem sentido para o item.
+    pub fn for_entry(e: &Entry) -> Vec<MenuOpt> {
+        let mut v = Vec::new();
+        match (&e.path, &e.upload) {
+            (Some(_), Some(_)) => v.extend([
+                MenuOpt::CopyLink,
+                MenuOpt::CopyImage,
+                MenuOpt::DeleteRemote,
+                MenuOpt::DeleteLocal,
+                MenuOpt::DeleteBoth,
+            ]),
+            (Some(_), None) => {
+                v.extend([MenuOpt::CopyImage, MenuOpt::Upload, MenuOpt::DeleteLocal])
+            }
+            (None, Some(_)) => v.extend([MenuOpt::CopyLink, MenuOpt::DeleteRemote]),
+            (None, None) => {}
+        }
+        v
+    }
+}
+
+/// Um recorte na Galeria.
+#[derive(Clone, Debug)]
+pub struct GalleryItem {
+    pub entry: Entry,
+    pub thumb: Option<Rc<Pixmap>>,
+    /// Envio ou exclusão em andamento ("Enviando…").
+    pub busy: Option<&'static str>,
+}
+
+/// Menu do botão direito aberto sobre um item.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Menu {
+    pub item: usize,
+    pub x: f32,
+    pub y: f32,
+    pub opts: Vec<MenuOpt>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Gallery {
+    pub items: Vec<GalleryItem>,
+    /// A pasta já foi lida.
+    pub loaded: bool,
+    pub scroll: f32,
+    pub menu: Option<Menu>,
+    /// Resultado da última ação, mostrado no rodapé.
+    pub msg: Option<(Tone, String)>,
 }
 
 /// Teclas de navegação fora da gravação.
@@ -57,6 +159,10 @@ pub struct Model {
     pub focus_visible: bool,
     pub hover: Option<Btn>,
     pub pressed: Option<Btn>,
+    pub tab: Tab,
+    /// A ação padrão da captura envia para o vkdl.link.
+    pub auto_upload: bool,
+    pub gallery: Gallery,
 }
 
 impl Model {
@@ -75,6 +181,9 @@ impl Model {
             focus_visible: false,
             hover: None,
             pressed: None,
+            tab: Tab::General,
+            auto_upload: false,
+            gallery: Gallery::default(),
         }
     }
 
@@ -89,10 +198,14 @@ impl Model {
 
     /// Botões na ordem do Tab.
     fn focus_order(&self) -> Vec<Btn> {
-        let mut v: Vec<Btn> = (0..hotkey::PRESETS.len()).map(Btn::Preset).collect();
-        v.push(Btn::Record);
-        if self.show_fix() {
-            v.push(Btn::FixSnipping);
+        let mut v = vec![Btn::Tab(Tab::General), Btn::Tab(Tab::Gallery)];
+        if self.tab == Tab::General {
+            v.extend((0..hotkey::PRESETS.len()).map(Btn::Preset));
+            v.push(Btn::Record);
+            if self.show_fix() {
+                v.push(Btn::FixSnipping);
+            }
+            v.push(Btn::AutoUpload);
         }
         v.push(Btn::Close);
         v
@@ -161,7 +274,184 @@ impl Model {
             focus: self.focus.filter(|_| self.focus_visible),
             hover: self.hover,
             pressed: self.pressed,
+            tab: self.tab,
+            auto_upload: self.auto_upload,
+            cells: self
+                .gallery
+                .items
+                .iter()
+                .map(|it| GalleryCell {
+                    label: it.entry.label(),
+                    uploaded: it.entry.upload.is_some(),
+                    local: it.entry.path.is_some(),
+                    thumb: it.thumb.clone(),
+                    busy: it.busy,
+                })
+                .collect(),
+            gallery_loaded: self.gallery.loaded,
+            scroll: self.gallery.scroll,
+            menu: self.gallery.menu.clone(),
+            msg: self.gallery.msg.clone(),
         }
+    }
+
+    fn switch_tab(&mut self, t: Tab) -> Option<Action> {
+        let changed = self.tab != t;
+        self.tab = t;
+        self.gallery.menu = None;
+        // relê a pasta a cada abertura da aba (recortes novos, apagados por fora)
+        if t == Tab::Gallery && (changed || !self.gallery.loaded) {
+            return Some(Action::LoadGallery);
+        }
+        None
+    }
+
+    /// Quantos itens do começo da lista precisam de miniatura: os visíveis
+    /// mais duas linhas (as miniaturas são geradas sob demanda).
+    pub fn wanted_thumbs(&self) -> usize {
+        if self.tab != Tab::Gallery {
+            return 0;
+        }
+        view::visible_until(self.gallery.scroll, self.header)
+    }
+
+    /// Clique comum num recorte: copia o link se foi enviado; senão, a imagem.
+    fn click_item(&mut self, i: usize) -> Option<Action> {
+        let it = self.gallery.items.get(i)?;
+        if it.busy.is_some() {
+            return None;
+        }
+        match (&it.entry.upload, &it.entry.path) {
+            (Some(u), _) => Some(Action::CopyLink(u.url.clone())),
+            (None, Some(p)) => Some(Action::CopyImage(p.clone())),
+            (None, None) => None,
+        }
+    }
+
+    fn run_menu(&mut self, opt: MenuOpt, i: usize) -> Option<Action> {
+        let it = self.gallery.items.get(i)?;
+        if it.busy.is_some() {
+            return None;
+        }
+        let e = &it.entry;
+        let key = e.key();
+        match opt {
+            MenuOpt::CopyLink => e.upload.as_ref().map(|u| Action::CopyLink(u.url.clone())),
+            MenuOpt::CopyImage => e.path.clone().map(Action::CopyImage),
+            MenuOpt::Upload => e.path.clone().map(Action::Upload),
+            MenuOpt::DeleteRemote => Some(Action::Delete {
+                key,
+                path: None,
+                upload: e.upload.clone(),
+            }),
+            MenuOpt::DeleteLocal => Some(Action::Delete {
+                key,
+                path: e.path.clone(),
+                upload: None,
+            }),
+            MenuOpt::DeleteBoth => Some(Action::Delete {
+                key,
+                path: e.path.clone(),
+                upload: e.upload.clone(),
+            }),
+        }
+    }
+
+    // -- Galeria: dados vindos do app
+    /// Lista nova (depois de ler a pasta ou de uma exclusão): mantém as
+    /// miniaturas e o "ocupado" dos itens que continuam.
+    pub fn set_entries(&mut self, entries: Vec<Entry>) {
+        let old = std::mem::take(&mut self.gallery.items);
+        self.gallery.items = entries
+            .into_iter()
+            .map(|entry| {
+                let prev = old.iter().find(|o| o.entry.key() == entry.key());
+                GalleryItem {
+                    thumb: prev.and_then(|p| p.thumb.clone()),
+                    busy: prev.and_then(|p| p.busy),
+                    entry,
+                }
+            })
+            .collect();
+        self.gallery.loaded = true;
+        self.gallery.menu = None;
+        self.clamp_scroll();
+    }
+
+    pub fn set_thumb(&mut self, key: &str, pm: Pixmap) {
+        let pm = Rc::new(pm);
+        for it in &mut self.gallery.items {
+            if it.entry.key() == key {
+                it.thumb = Some(pm.clone());
+            }
+        }
+    }
+
+    pub fn set_busy(&mut self, key: &str, busy: Option<&'static str>) {
+        for it in &mut self.gallery.items {
+            if it.entry.key() == key {
+                it.busy = busy;
+            }
+        }
+    }
+
+    pub fn set_msg(&mut self, tone: Tone, msg: impl Into<String>) {
+        self.gallery.msg = Some((tone, msg.into()));
+    }
+
+    fn clamp_scroll(&mut self) {
+        let max = view::gallery_max_scroll(self.gallery.items.len(), self.header);
+        self.gallery.scroll = self.gallery.scroll.clamp(0.0, max);
+    }
+
+    /// Roda do mouse (`lines` > 0 é para cima).
+    pub fn wheel(&mut self, lines: f32) {
+        if self.tab == Tab::Gallery {
+            self.gallery.menu = None;
+            self.gallery.scroll -= lines * 48.0;
+            self.clamp_scroll();
+        }
+    }
+
+    /// Botão do meio: envia o recorte que ainda não foi enviado.
+    pub fn middle_click(&mut self, x: f32, y: f32) -> Option<Action> {
+        self.gallery.menu = None;
+        let Some(Btn::Thumb(i)) = view::hit(&self.view(), x, y) else {
+            return None;
+        };
+        let it = self.gallery.items.get(i)?;
+        match (&it.entry.upload, &it.entry.path, it.busy) {
+            (None, Some(p), None) => Some(Action::Upload(p.clone())),
+            (Some(_), _, None) => {
+                self.set_msg(
+                    Tone::Info,
+                    "Este recorte já foi enviado; clique para copiar o link.",
+                );
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// Botão direito: abre o menu do recorte sob o mouse.
+    pub fn right_click(&mut self, x: f32, y: f32) {
+        self.gallery.menu = None;
+        self.pressed = None;
+        if let Some(Btn::Thumb(i)) = view::hit(&self.view(), x, y) {
+            let it = &self.gallery.items[i];
+            if it.busy.is_none() {
+                let opts = MenuOpt::for_entry(&it.entry);
+                if !opts.is_empty() {
+                    self.gallery.menu = Some(Menu {
+                        item: i,
+                        x,
+                        y,
+                        opts,
+                    });
+                }
+            }
+        }
+        self.hover = view::hit(&self.view(), x, y);
     }
 
     /// Clique ou Enter/Espaço num botão.
@@ -184,6 +474,17 @@ impl Model {
                 Some(Action::StartRecording)
             }
             Btn::FixSnipping => Some(Action::FixSnipping),
+            Btn::Tab(t) => self.switch_tab(t),
+            Btn::AutoUpload => {
+                self.auto_upload = !self.auto_upload;
+                Some(Action::SetAutoUpload(self.auto_upload))
+            }
+            Btn::Thumb(i) => self.click_item(i),
+            Btn::MenuItem(k) => {
+                let menu = self.gallery.menu.take()?;
+                let opt = *menu.opts.get(k)?;
+                self.run_menu(opt, menu.item)
+            }
             Btn::Close | Btn::HeaderClose => Some(Action::Close),
         }
     }
@@ -223,6 +524,10 @@ impl Model {
     pub fn nav(&mut self, n: Nav) -> Option<Action> {
         match n {
             Nav::Escape if self.recording => self.activate(Btn::Record),
+            Nav::Escape if self.gallery.menu.is_some() => {
+                self.gallery.menu = None;
+                None
+            }
             Nav::Escape => Some(Action::Close),
             // um botão que sumiu (ex.: "Desativar no Windows" depois do clique) não fica com o foco
             Nav::Activate => self.visible_focus().and_then(|b| self.activate(b)),
@@ -272,6 +577,11 @@ impl Model {
 
     pub fn press(&mut self, x: f32, y: f32) {
         self.pressed = view::hit(&self.view(), x, y);
+        // clique fora do menu só fecha o menu
+        if self.gallery.menu.is_some() && !matches!(self.pressed, Some(Btn::MenuItem(_))) {
+            self.gallery.menu = None;
+            self.pressed = None;
+        }
     }
 
     /// Solta o botão do mouse: ativa se ainda estiver sobre o mesmo botão.
@@ -280,7 +590,7 @@ impl Model {
         if view::hit(&self.view(), x, y) != Some(pressed) {
             return None;
         }
-        if pressed != Btn::HeaderClose {
+        if !matches!(pressed, Btn::HeaderClose | Btn::Thumb(_) | Btn::MenuItem(_)) {
             self.focus = Some(pressed);
             self.focus_visible = false;
         }
@@ -339,9 +649,16 @@ mod tests {
         let mut m = model();
         m.focus = None;
         m.nav(Nav::Tab { back: false });
+        assert_eq!(m.focus, Some(Btn::Tab(Tab::General)));
+        m.nav(Nav::Tab { back: false });
+        m.nav(Nav::Tab { back: false });
         assert_eq!(m.focus, Some(Btn::Preset(0)));
         m.nav(Nav::Tab { back: true });
+        m.nav(Nav::Tab { back: true });
+        m.nav(Nav::Tab { back: true });
         assert_eq!(m.focus, Some(Btn::Close));
+        m.nav(Nav::Tab { back: true });
+        assert_eq!(m.focus, Some(Btn::AutoUpload));
         m.nav(Nav::Tab { back: true });
         assert_eq!(m.focus, Some(Btn::Record));
         assert_eq!(m.nav(Nav::Activate), Some(Action::StartRecording));
@@ -368,10 +685,10 @@ mod tests {
             "Enter não ativa botão escondido"
         );
         m.nav(Nav::Tab { back: false });
-        assert_eq!(m.focus, Some(Btn::Preset(0)));
+        assert_eq!(m.focus, Some(Btn::Tab(Tab::General)));
         m.focus = Some(Btn::Record);
         m.nav(Nav::Tab { back: false });
-        assert_eq!(m.focus, Some(Btn::Close), "pula o botão escondido");
+        assert_eq!(m.focus, Some(Btn::AutoUpload), "pula o botão escondido");
         // mesmo com erro depois do clique
         let mut m = model();
         m.snipping = true;
@@ -457,5 +774,167 @@ mod tests {
         m.press(x, y);
         assert!(matches!(m.release(x, y), Some(Action::Apply(_))));
         assert_eq!(m.focus, Some(Btn::Preset(1)));
+    }
+    fn entry(name: &str, uploaded: bool, local: bool) -> Entry {
+        Entry {
+            path: local.then(|| PathBuf::from(format!("/img/{name}.png"))),
+            upload: uploaded.then(|| Uploaded {
+                url: format!("https://vkdl.link/{name}.png"),
+                delete_url: format!("https://vkdl.link/v1/files/{name}"),
+                delete_token: "tok".into(),
+            }),
+            time: 1_780_000_000,
+        }
+    }
+
+    fn gallery_model(entries: Vec<Entry>) -> Model {
+        let mut m = model();
+        assert_eq!(
+            m.activate(Btn::Tab(Tab::Gallery)),
+            Some(Action::LoadGallery)
+        );
+        m.set_entries(entries);
+        assert_eq!(m.activate(Btn::Tab(Tab::Gallery)), None, "já lida");
+        assert!(m.wanted_thumbs() >= 16);
+        m
+    }
+
+    fn center(m: &Model, b: Btn) -> (f32, f32) {
+        let r = view::layout(&m.view()).rect(b).unwrap();
+        (r.cx(), r.cy())
+    }
+
+    #[test]
+    fn auto_upload_toggle() {
+        let mut m = model();
+        assert_eq!(
+            m.activate(Btn::AutoUpload),
+            Some(Action::SetAutoUpload(true))
+        );
+        assert!(m.view().auto_upload);
+        assert_eq!(
+            m.activate(Btn::AutoUpload),
+            Some(Action::SetAutoUpload(false))
+        );
+    }
+
+    #[test]
+    fn gallery_clicks() {
+        let mut m = gallery_model(vec![
+            entry("a", true, true),
+            entry("b", false, true),
+            entry("c", true, false),
+        ]);
+        // clique: link se enviado, senão a imagem
+        let (x, y) = center(&m, Btn::Thumb(0));
+        m.press(x, y);
+        assert_eq!(
+            m.release(x, y),
+            Some(Action::CopyLink("https://vkdl.link/a.png".into()))
+        );
+        assert_eq!(
+            m.activate(Btn::Thumb(1)),
+            Some(Action::CopyImage("/img/b.png".into()))
+        );
+        // botão do meio: envia só o que não foi enviado
+        let (x, y) = center(&m, Btn::Thumb(1));
+        assert_eq!(
+            m.middle_click(x, y),
+            Some(Action::Upload("/img/b.png".into()))
+        );
+        let (x, y) = center(&m, Btn::Thumb(0));
+        assert_eq!(m.middle_click(x, y), None);
+        assert!(m.gallery.msg.is_some());
+        // ocupado: nada acontece
+        m.set_busy("/img/b.png", Some("Enviando…"));
+        let (x, y) = center(&m, Btn::Thumb(1));
+        assert_eq!(m.middle_click(x, y), None);
+        assert_eq!(m.activate(Btn::Thumb(1)), None);
+    }
+
+    #[test]
+    fn gallery_context_menu() {
+        let mut m = gallery_model(vec![entry("a", true, true), entry("c", true, false)]);
+        let (x, y) = center(&m, Btn::Thumb(0));
+        m.right_click(x, y);
+        let menu = m.gallery.menu.clone().expect("menu aberto");
+        assert_eq!(
+            menu.opts,
+            vec![
+                MenuOpt::CopyLink,
+                MenuOpt::CopyImage,
+                MenuOpt::DeleteRemote,
+                MenuOpt::DeleteLocal,
+                MenuOpt::DeleteBoth
+            ]
+        );
+        // com o menu aberto, só as opções dele respondem
+        assert!(matches!(
+            view::hit(&m.view(), x, y),
+            Some(Btn::MenuItem(_)) | None
+        ));
+        let (mx, my) = center(&m, Btn::MenuItem(4));
+        m.press(mx, my);
+        let a = m.release(mx, my);
+        assert_eq!(
+            a,
+            Some(Action::Delete {
+                key: "/img/a.png".into(),
+                path: Some("/img/a.png".into()),
+                upload: entry("a", true, true).upload,
+            })
+        );
+        assert!(m.gallery.menu.is_none());
+        // excluir só do vkdl.link
+        m.right_click(x, y);
+        let (mx, my) = center(&m, Btn::MenuItem(2));
+        m.press(mx, my);
+        assert!(matches!(
+            m.release(mx, my),
+            Some(Action::Delete {
+                path: None,
+                upload: Some(_),
+                ..
+            })
+        ));
+        // clique fora fecha o menu sem fazer nada; Esc também
+        m.right_click(x, y);
+        m.press(5.0, 5.0);
+        assert!(m.gallery.menu.is_none());
+        assert_eq!(m.release(5.0, 5.0), None);
+        m.right_click(x, y);
+        assert_eq!(m.nav(Nav::Escape), None);
+        assert!(m.gallery.menu.is_none());
+        // item só na nuvem
+        let (x, y) = center(&m, Btn::Thumb(1));
+        m.right_click(x, y);
+        assert_eq!(
+            m.gallery.menu.as_ref().unwrap().opts,
+            vec![MenuOpt::CopyLink, MenuOpt::DeleteRemote]
+        );
+    }
+
+    #[test]
+    fn gallery_scroll_and_reload_keep_thumbs() {
+        let entries: Vec<Entry> = (0..30)
+            .map(|i| entry(&format!("{i}"), false, true))
+            .collect();
+        let mut m = gallery_model(entries.clone());
+        m.set_thumb("/img/3.png", Pixmap::new(4, 4).unwrap());
+        m.wheel(-100.0);
+        let max = view::gallery_max_scroll(30, false);
+        assert!(max > 0.0);
+        assert_eq!(m.gallery.scroll, max);
+        m.wheel(100.0);
+        assert_eq!(m.gallery.scroll, 0.0);
+        // só os recortes visíveis são clicáveis
+        let v = m.view();
+        let l = view::layout(&v);
+        assert!(l.rect(Btn::Thumb(0)).is_some());
+        assert!(l.rect(Btn::Thumb(29)).is_none());
+        // releitura (depois de excluir o 0) mantém as miniaturas
+        m.set_entries(entries[1..].to_vec());
+        assert!(m.gallery.items[2].thumb.is_some());
+        assert_eq!(m.gallery.items.len(), 29);
     }
 }

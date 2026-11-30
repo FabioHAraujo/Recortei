@@ -10,8 +10,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tiny_skia::{IntSize, Pixmap};
+use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE,
+    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_PIPE_CONNECTED, HWND,
+    INVALID_HANDLE_VALUE, LPARAM,
+};
+use windows_sys::Win32::Graphics::Dwm::{
+    DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
@@ -37,15 +42,18 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_F1, VK_F24, VK_INSERT, VK_PAUSE, VK_SNAPSHOT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetMessageW, GetSystemMetrics, PeekMessageW, PostThreadMessageW, MSG, PM_NOREMOVE,
+    EnumChildWindows, EnumWindows, GetMessageW, GetSystemMetrics, GetWindowLongW, GetWindowRect,
+    IsIconic, IsWindowVisible, PeekMessageW, PostThreadMessageW, GWL_EXSTYLE, MSG, PM_NOREMOVE,
     SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WM_APP,
-    WM_HOTKEY,
+    WM_HOTKEY, WS_EX_LAYERED, WS_EX_TRANSPARENT,
 };
 use winit::event_loop::EventLoopProxy;
 
-use crate::app::UserEvent;
+use crate::app::{Shot, UserEvent};
+use crate::detect::WinRect;
 use crate::draw;
 use crate::hotkey::{self, Hotkey, Status};
+use crate::overlay::R;
 
 // Os códigos do hotkey.rs são os mesmos do Win32.
 const _: () = {
@@ -117,6 +125,118 @@ pub fn capture_screen() -> Result<Pixmap, String> {
     }
 }
 
+// ---------------------------------------------------------------- janelas
+/// Limite de controles filhos por janela (apps com milhares de HWNDs).
+const MAX_CHILDREN: usize = 4000;
+
+struct Enum {
+    origin: (i32, i32),
+    out: Vec<WinRect>,
+}
+
+fn to_r(rc: &windows_sys::Win32::Foundation::RECT, origin: (i32, i32)) -> Option<R> {
+    let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
+    (w > 0 && h > 0).then(|| {
+        R::new(
+            (rc.left - origin.0) as f32,
+            (rc.top - origin.1) as f32,
+            w as f32,
+            h as f32,
+        )
+    })
+}
+
+/// Retângulo visível da janela: sem a sombra/borda invisível do Windows 10/11.
+unsafe fn frame_rect(hwnd: HWND) -> Option<windows_sys::Win32::Foundation::RECT> {
+    let mut rc: windows_sys::Win32::Foundation::RECT = std::mem::zeroed();
+    let ok = DwmGetWindowAttribute(
+        hwnd,
+        DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+        &mut rc as *mut _ as *mut c_void,
+        std::mem::size_of_val(&rc) as u32,
+    ) == 0;
+    if ok || GetWindowRect(hwnd, &mut rc) != 0 {
+        Some(rc)
+    } else {
+        None
+    }
+}
+
+unsafe extern "system" fn enum_top(hwnd: HWND, lp: LPARAM) -> BOOL {
+    let st = &mut *(lp as *mut Enum);
+    if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+        return 1;
+    }
+    // janelas "fantasmas" de outras áreas de trabalho / apps UWP suspensos
+    let mut cloaked: u32 = 0;
+    if DwmGetWindowAttribute(
+        hwnd,
+        DWMWA_CLOAKED as u32,
+        &mut cloaked as *mut _ as *mut c_void,
+        4,
+    ) == 0
+        && cloaked != 0
+    {
+        return 1;
+    }
+    // camadas que deixam o clique passar (sobreposições de jogos, efeitos)
+    let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+    if ex & WS_EX_TRANSPARENT != 0 && ex & WS_EX_LAYERED != 0 {
+        return 1;
+    }
+    let Some(rect) = frame_rect(hwnd).and_then(|rc| to_r(&rc, st.origin)) else {
+        return 1;
+    };
+    let mut kids = Kids {
+        origin: st.origin,
+        out: Vec::new(),
+    };
+    EnumChildWindows(hwnd, Some(enum_child), &mut kids as *mut Kids as LPARAM);
+    st.out.push(WinRect {
+        rect,
+        children: kids.out,
+    });
+    1
+}
+
+struct Kids {
+    origin: (i32, i32),
+    out: Vec<R>,
+}
+
+unsafe extern "system" fn enum_child(hwnd: HWND, lp: LPARAM) -> BOOL {
+    let st = &mut *(lp as *mut Kids);
+    if st.out.len() >= MAX_CHILDREN {
+        return 0;
+    }
+    if IsWindowVisible(hwnd) == 0 {
+        return 1;
+    }
+    let mut rc: windows_sys::Win32::Foundation::RECT = std::mem::zeroed();
+    if GetWindowRect(hwnd, &mut rc) != 0 {
+        if let Some(r) = to_r(&rc, st.origin) {
+            st.out.push(r);
+        }
+    }
+    1
+}
+
+/// Janelas visíveis, da de cima para a de baixo, em px da captura (origem
+/// na área de trabalho virtual).
+pub fn window_rects() -> Vec<WinRect> {
+    unsafe {
+        let mut st = Enum {
+            origin: (
+                GetSystemMetrics(SM_XVIRTUALSCREEN),
+                GetSystemMetrics(SM_YVIRTUALSCREEN),
+            ),
+            out: Vec::new(),
+        };
+        EnumWindows(Some(enum_top), &mut st as *mut Enum as LPARAM);
+        st.out
+    }
+}
+
 /// Captura síncrona; o resultado chega ao app como evento.
 pub struct Capturer {
     proxy: EventLoopProxy<UserEvent>,
@@ -127,7 +247,11 @@ impl Capturer {
         Capturer { proxy }
     }
     pub fn request(&self) {
-        let _ = self.proxy.send_event(UserEvent::Shot(capture_screen()));
+        let shot = capture_screen().map(|image| Shot {
+            windows: window_rects(),
+            image,
+        });
+        let _ = self.proxy.send_event(UserEvent::Shot(shot));
     }
 }
 

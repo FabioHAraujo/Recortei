@@ -7,7 +7,7 @@ use std::rc::Rc;
 use softbuffer::{Context, Surface};
 use tiny_skia::Pixmap;
 use winit::dpi::{LogicalSize, PhysicalPosition};
-use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, OwnedDisplayHandle};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, Window, WindowId};
@@ -127,6 +127,13 @@ impl SettingsWindow {
     pub fn set_snipping(&mut self, owned: bool, fixed: bool) {
         self.model.snipping = owned;
         self.model.snipping_fixed = fixed;
+        self.refresh_hover();
+        self.window.request_redraw();
+    }
+
+    /// Muda o modelo (dados da Galeria, mensagens) e redesenha.
+    pub fn update(&mut self, f: impl FnOnce(&mut Model)) {
+        f(&mut self.model);
         self.refresh_hover();
         self.window.request_redraw();
     }
@@ -252,6 +259,26 @@ impl SettingsWindow {
                     }
                     ElementState::Released => self.model.release(x, y),
                 }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Middle,
+                ..
+            } => self.model.middle_click(self.pointer.0, self.pointer.1),
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Right,
+                ..
+            } => {
+                self.model.right_click(self.pointer.0, self.pointer.1);
+                None
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                self.model.wheel(match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    MouseScrollDelta::PixelDelta(p) => p.y as f32 / 48.0,
+                });
+                None
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 let pressed = event.state == ElementState::Pressed;

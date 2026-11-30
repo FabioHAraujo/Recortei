@@ -2,16 +2,22 @@
 //! desenham num `Pixmap` (unidades lógicas × escala HiDPI). Sem winit, para
 //! testar o clique e gerar imagens de referência sem tela.
 
-use tiny_skia::{Color, Pixmap, Transform};
+use std::rc::Rc;
+
+use tiny_skia::{Color, FilterQuality, Pixmap, PixmapPaint, Transform};
 
 use crate::draw::{self, Line, Pb, Rgb};
 use crate::overlay::R;
 use crate::text::{self, Weight};
 
+use super::Menu;
+
 /// Largura da janela (px lógicos).
 pub const WIDTH: f32 = 560.0;
 /// Altura do conteúdo, sem a barra de título própria.
-const CONTENT_H: f32 = 420.0;
+const CONTENT_H: f32 = 590.0;
+/// Faixa das abas, no alto do conteúdo.
+const TABS_H: f32 = 44.0;
 /// Barra de título desenhada pela janela (Wayland sem decoração do servidor).
 pub const HEADER: f32 = 46.0;
 const PAD: f32 = 24.0;
@@ -25,6 +31,39 @@ pub enum Btn {
     Close,
     /// "×" da barra de título própria.
     HeaderClose,
+    Tab(Tab),
+    /// Cartão do envio automático (o cartão todo é clicável).
+    AutoUpload,
+    /// Recorte `i` da Galeria.
+    Thumb(usize),
+    /// Opção `i` do menu do botão direito.
+    MenuItem(usize),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tab {
+    General,
+    Gallery,
+}
+
+impl Tab {
+    fn label(self) -> &'static str {
+        match self {
+            Tab::General => "Geral",
+            Tab::Gallery => "Galeria",
+        }
+    }
+}
+
+/// Um recorte como a Galeria mostra.
+#[derive(Clone, Debug)]
+pub struct GalleryCell {
+    pub label: String,
+    pub uploaded: bool,
+    /// Existe o arquivo no disco (senão, só no vkdl.link).
+    pub local: bool,
+    pub thumb: Option<Rc<Pixmap>>,
+    pub busy: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -53,6 +92,71 @@ pub struct View {
     pub focus: Option<Btn>,
     pub hover: Option<Btn>,
     pub pressed: Option<Btn>,
+    pub tab: Tab,
+    pub auto_upload: bool,
+    pub cells: Vec<GalleryCell>,
+    pub gallery_loaded: bool,
+    pub scroll: f32,
+    pub menu: Option<Menu>,
+    pub msg: Option<(Tone, String)>,
+}
+
+// ---------------------------------------------------------------- galeria
+const COLS: usize = 4;
+const GAP: f32 = 12.0;
+const THUMB_H: f32 = 84.0;
+const CELL_H: f32 = THUMB_H + 26.0;
+const MENU_W: f32 = 250.0;
+const MENU_ITEM_H: f32 = 30.0;
+
+fn cell_w() -> f32 {
+    (WIDTH - 2.0 * PAD - GAP * (COLS as f32 - 1.0)) / COLS as f32
+}
+
+/// Tamanho das miniaturas a gerar (px, para telas até 2×).
+pub fn thumb_size() -> (u32, u32) {
+    ((cell_w() * 2.0) as u32, (THUMB_H * 2.0) as u32)
+}
+
+fn header_h(header: bool) -> f32 {
+    if header {
+        HEADER
+    } else {
+        0.0
+    }
+}
+
+fn footer_y(header: bool) -> f32 {
+    header_h(header) + CONTENT_H - FOOTER_H
+}
+
+/// Área rolável da Galeria (px lógicos).
+fn viewport(header: bool) -> R {
+    let y = header_h(header) + TABS_H + 34.0;
+    R::new(PAD, y, WIDTH - 2.0 * PAD, footer_y(header) - 10.0 - y)
+}
+
+/// Retângulo do recorte `i` sem rolagem (relativo ao alto da área rolável).
+fn cell_rect(i: usize) -> R {
+    let (c, r) = ((i % COLS) as f32, (i / COLS) as f32);
+    R::new(c * (cell_w() + GAP), r * (CELL_H + GAP), cell_w(), CELL_H)
+}
+
+/// Índice (exclusivo) do último recorte visível com a rolagem `scroll`,
+/// mais duas linhas de folga.
+pub fn visible_until(scroll: f32, header: bool) -> usize {
+    let bottom = scroll + viewport(header).h;
+    let rows = (bottom / (CELL_H + GAP)).ceil() as usize + 2;
+    rows * COLS
+}
+
+/// Rolagem máxima da Galeria com `n` recortes.
+pub fn gallery_max_scroll(n: usize, header: bool) -> f32 {
+    if n == 0 {
+        return 0.0;
+    }
+    let rows = n.div_ceil(COLS) as f32;
+    (rows * CELL_H + (rows - 1.0) * GAP - viewport(header).h).max(0.0)
 }
 
 /// Altura total da janela (px lógicos).
@@ -179,6 +283,11 @@ pub struct Layout {
     grid_label_y: f32,
     status_box: R,
     status_lines: Vec<String>,
+    auto_title_y: f32,
+    auto_card: R,
+    auto_lines: Vec<String>,
+    viewport: R,
+    menu: Option<R>,
     footer_y: f32,
     buttons: Vec<(Btn, R)>,
 }
@@ -188,6 +297,9 @@ impl Layout {
         self.buttons.iter().find(|(x, _)| *x == b).map(|(_, r)| *r)
     }
 }
+
+const AUTO_DESC: &str =
+    "Enter, duplo clique e o botão ✓ enviam o recorte e copiam o link. Ctrl+C continua copiando a imagem.";
 
 /// Quebra `s` em linhas que cabem em `max_w`.
 /// Palavras maiores que a linha (caminhos, nomes de esquema) são quebradas
@@ -242,11 +354,68 @@ fn clamp_lines(mut lines: Vec<String>, n: usize, max_w: f32) -> Vec<String> {
 }
 
 pub fn layout(v: &View) -> Layout {
-    let top = if v.header { HEADER } else { 0.0 };
+    let top_h = header_h(v.header);
+    let top = top_h + TABS_H;
     let inner = WIDTH - 2.0 * PAD;
     let mut buttons = Vec::new();
     if v.header {
         buttons.push((Btn::HeaderClose, R::new(WIDTH - 40.0, 10.0, 26.0, 26.0)));
+    }
+    let mut tx = PAD;
+    for t in [Tab::General, Tab::Gallery] {
+        let w = text::extents(Weight::Bold, 13.0, t.label()).x_advance + 32.0;
+        buttons.push((Btn::Tab(t), R::new(tx, top_h + 8.0, w, 30.0)));
+        tx += w + 6.0;
+    }
+    let footer_y = footer_y(v.header);
+    let viewport = viewport(v.header);
+    let mut menu = None;
+    if v.tab == Tab::Gallery {
+        for i in 0..v.cells.len() {
+            let c = cell_rect(i);
+            let r = R::new(viewport.x + c.x, viewport.y + c.y - v.scroll, c.w, c.h);
+            let y0 = r.y.max(viewport.y);
+            let y1 = r.bottom().min(viewport.bottom());
+            if y1 - y0 >= 1.0 {
+                buttons.push((Btn::Thumb(i), R::new(r.x, y0, r.w, y1 - y0)));
+            }
+        }
+        if let Some(m) = &v.menu {
+            let h = m.opts.len() as f32 * MENU_ITEM_H + 12.0;
+            let total = window_height(v.header);
+            let x = m.x.clamp(8.0, WIDTH - MENU_W - 8.0);
+            let y = m.y.min(total - h - 8.0).max(top_h + 8.0);
+            for k in 0..m.opts.len() {
+                buttons.push((
+                    Btn::MenuItem(k),
+                    R::new(
+                        x + 6.0,
+                        y + 6.0 + k as f32 * MENU_ITEM_H,
+                        MENU_W - 12.0,
+                        MENU_ITEM_H,
+                    ),
+                ));
+            }
+            menu = Some(R::new(x, y, MENU_W, h));
+        }
+        buttons.push((
+            Btn::Close,
+            R::new(WIDTH - PAD - 104.0, footer_y + 13.0, 104.0, 34.0),
+        ));
+        return Layout {
+            top,
+            card: R::default(),
+            grid_label_y: 0.0,
+            status_box: R::default(),
+            status_lines: Vec::new(),
+            auto_title_y: 0.0,
+            auto_card: R::default(),
+            auto_lines: Vec::new(),
+            viewport,
+            menu,
+            footer_y,
+            buttons,
+        };
     }
     // cartão com o atalho atual e o botão de gravar (mais estreito gravando,
     // para sobrar espaço para as instruções)
@@ -287,7 +456,20 @@ pub fn layout(v: &View) -> Layout {
             ),
         ));
     }
-    let footer_y = top + CONTENT_H - FOOTER_H;
+    // envio automático
+    let auto_title_y = status_box.bottom() + 34.0;
+    let auto_lines = clamp_lines(
+        wrap(Weight::Regular, SMALL, AUTO_DESC, inner - 32.0 - 60.0),
+        2,
+        inner - 32.0 - 60.0,
+    );
+    let auto_card = R::new(
+        PAD,
+        auto_title_y + 12.0,
+        inner,
+        34.0 + auto_lines.len() as f32 * 15.0 + 8.0,
+    );
+    buttons.push((Btn::AutoUpload, auto_card));
     buttons.push((
         Btn::Close,
         R::new(WIDTH - PAD - 104.0, footer_y + 13.0, 104.0, 34.0),
@@ -298,16 +480,22 @@ pub fn layout(v: &View) -> Layout {
         grid_label_y,
         status_box,
         status_lines,
+        auto_title_y,
+        auto_card,
+        auto_lines,
+        viewport,
+        menu,
         footer_y,
         buttons,
     }
 }
 
-/// Botão sob o ponto (px lógicos).
+/// Botão sob o ponto (px lógicos). Com o menu aberto, só as opções dele.
 pub fn hit(v: &View, x: f32, y: f32) -> Option<Btn> {
     layout(v)
         .buttons
         .into_iter()
+        .filter(|(b, _)| v.menu.is_none() || matches!(b, Btn::MenuItem(_)))
         .find(|(_, r)| r.contains(x, y))
         .map(|(b, _)| b)
 }
@@ -322,6 +510,13 @@ pub fn render(v: &View, pm: &mut Pixmap, scale: f32) {
     let l = layout(v);
     if v.header {
         draw_header(pm, v, &p, ts);
+    }
+    draw_tabs(pm, v, &l, &p, ts);
+    if v.tab == Tab::Gallery {
+        draw_gallery(pm, v, &l, &p, scale);
+        draw_footer(pm, v, &l, &p, ts);
+        draw_menu(pm, v, &l, &p, ts);
+        return;
     }
     let x = PAD;
     draw::text(
@@ -366,7 +561,335 @@ pub fn render(v: &View, pm: &mut Pixmap, scale: f32) {
         button(pm, v, &p, Btn::Preset(i), r, label, active, ts);
     }
     draw_status(pm, v, &l, &p, ts);
+    draw_auto_upload(pm, v, &l, &p, ts);
     draw_footer(pm, v, &l, &p, ts);
+}
+
+fn draw_tabs(pm: &mut Pixmap, v: &View, l: &Layout, p: &Palette, ts: Transform) {
+    let y = l.top - 1.0;
+    draw::fill(
+        pm,
+        draw::rect_path(0.0, y, WIDTH, 1.0),
+        p.border.0,
+        p.border.1,
+        ts,
+    );
+    for t in [Tab::General, Tab::Gallery] {
+        let b = Btn::Tab(t);
+        let Some(r) = l.rect(b) else { continue };
+        let active = v.tab == t;
+        if active {
+            draw::fill(pm, rr(r, 8.0), p.accent, 0.14, ts);
+            draw::fill(
+                pm,
+                draw::rect_path(r.x + 10.0, y - 2.0, r.w - 20.0, 3.0),
+                p.accent,
+                1.0,
+                ts,
+            );
+        } else if v.pressed == Some(b) {
+            draw::fill(pm, rr(r, 8.0), p.surface_press, 1.0, ts);
+        } else if v.hover == Some(b) {
+            draw::fill(pm, rr(r, 8.0), p.surface_hover, 1.0, ts);
+        }
+        let (fg, w) = if active {
+            (p.accent_fg, Weight::Bold)
+        } else {
+            (p.muted, Weight::Bold)
+        };
+        label_centered(pm, w, 13.0, t.label(), r.cx(), r.cy(), fg, ts);
+        if v.focus == Some(b) {
+            focus_ring(pm, r, 8.0, p, ts);
+        }
+    }
+}
+
+fn draw_auto_upload(pm: &mut Pixmap, v: &View, l: &Layout, p: &Palette, ts: Transform) {
+    draw::text(
+        pm,
+        Weight::Bold,
+        TITLE,
+        "Envio para a nuvem",
+        PAD,
+        l.auto_title_y,
+        p.text,
+        1.0,
+        ts,
+    );
+    let c = l.auto_card;
+    let b = Btn::AutoUpload;
+    let fill = if v.pressed == Some(b) {
+        p.surface_press
+    } else if v.hover == Some(b) {
+        p.surface_hover
+    } else {
+        p.surface
+    };
+    draw::fill(pm, rr(c, 12.0), fill, 1.0, ts);
+    outline(pm, c, 12.0, p.border.0, p.border.1, 1.0, ts);
+    draw::text(
+        pm,
+        Weight::Bold,
+        13.0,
+        "Enviar sempre para o vkdl.link",
+        c.x + 16.0,
+        c.y + 24.0,
+        p.text,
+        1.0,
+        ts,
+    );
+    for (i, line) in l.auto_lines.iter().enumerate() {
+        draw::text(
+            pm,
+            Weight::Regular,
+            SMALL,
+            line,
+            c.x + 16.0,
+            c.y + 42.0 + i as f32 * 15.0,
+            p.muted,
+            1.0,
+            ts,
+        );
+    }
+    // interruptor
+    let t = R::new(c.right() - 16.0 - 44.0, c.cy() - 12.0, 44.0, 24.0);
+    if v.auto_upload {
+        draw::fill(pm, rr(t, 12.0), p.accent_fill, 1.0, ts);
+    } else {
+        draw::fill(pm, rr(t, 12.0), p.muted, 0.45, ts);
+    }
+    let kx = if v.auto_upload {
+        t.right() - 12.0
+    } else {
+        t.x + 12.0
+    };
+    let mut k = Pb::new();
+    k.circle(kx, t.cy(), 9.0);
+    draw::fill(pm, k.finish(), [1.0, 1.0, 1.0], 1.0, ts);
+    if v.focus == Some(b) {
+        focus_ring(pm, c, 12.0, p, ts);
+    }
+}
+
+const GALLERY_HINT: &str =
+    "Clique copia o link (ou a imagem) · botão do meio envia · botão direito exclui";
+
+fn draw_gallery(pm: &mut Pixmap, v: &View, l: &Layout, p: &Palette, scale: f32) {
+    let ts = Transform::from_scale(scale, scale);
+    let hint = clamp_lines(
+        wrap(Weight::Regular, SMALL, GALLERY_HINT, WIDTH - 2.0 * PAD),
+        1,
+        WIDTH - 2.0 * PAD,
+    );
+    if let Some(h) = hint.first() {
+        draw::text(
+            pm,
+            Weight::Regular,
+            SMALL,
+            h,
+            PAD,
+            l.top + 22.0,
+            p.muted,
+            1.0,
+            ts,
+        );
+    }
+    let vp = l.viewport;
+    if !v.gallery_loaded || v.cells.is_empty() {
+        let msg = if v.gallery_loaded {
+            "Nenhum recorte salvo ainda."
+        } else {
+            "Carregando…"
+        };
+        label_centered(
+            pm,
+            Weight::Regular,
+            BODY,
+            msg,
+            vp.cx(),
+            vp.cy(),
+            p.muted,
+            ts,
+        );
+        return;
+    }
+    // desenha numa imagem do tamanho da área rolável, que já recorta o que sai dela
+    let (w, h) = (
+        (vp.w * scale).round().max(1.0) as u32,
+        (vp.h * scale).round().max(1.0) as u32,
+    );
+    let Some(mut off) = Pixmap::new(w, h) else {
+        return;
+    };
+    off.fill(Color::from_rgba(p.bg[0], p.bg[1], p.bg[2], 1.0).unwrap_or(Color::BLACK));
+    let ots = Transform::from_row(scale, 0.0, 0.0, scale, 0.0, -v.scroll * scale);
+    for (i, cell) in v.cells.iter().enumerate() {
+        let c = cell_rect(i);
+        if c.bottom() < v.scroll || c.y > v.scroll + vp.h {
+            continue;
+        }
+        draw_cell(&mut off, v, p, i, cell, c, ots);
+    }
+    // barra de rolagem
+    let max = gallery_max_scroll(v.cells.len(), v.header);
+    if max > 0.0 {
+        let content = vp.h + max;
+        let bh = (vp.h * vp.h / content).max(24.0);
+        let by = (vp.h - bh) * v.scroll / max;
+        let sts = Transform::from_scale(scale, scale);
+        draw::fill(
+            &mut off,
+            draw::rounded_rect(vp.w - 4.0, by, 4.0, bh, 2.0),
+            p.muted,
+            0.5,
+            sts,
+        );
+    }
+    pm.draw_pixmap(
+        (vp.x * scale).round() as i32,
+        (vp.y * scale).round() as i32,
+        off.as_ref(),
+        &PixmapPaint::default(),
+        Transform::identity(),
+        None,
+    );
+}
+
+fn draw_cell(
+    pm: &mut Pixmap,
+    v: &View,
+    p: &Palette,
+    i: usize,
+    cell: &GalleryCell,
+    c: R,
+    ts: Transform,
+) {
+    let b = Btn::Thumb(i);
+    let hover = v.hover == Some(b) || v.menu.as_ref().is_some_and(|m| m.item == i);
+    draw::fill(pm, rr(c, 10.0), p.surface, 1.0, ts);
+    let area = R::new(c.x + 6.0, c.y + 6.0, c.w - 12.0, THUMB_H - 12.0);
+    draw::fill(pm, rr(area, 6.0), p.cap_edge, 0.35, ts);
+    match &cell.thumb {
+        Some(t) => {
+            let k = (area.w / t.width() as f32).min(area.h / t.height() as f32);
+            let (tw, th) = (t.width() as f32 * k, t.height() as f32 * k);
+            let paint = PixmapPaint {
+                quality: FilterQuality::Bilinear,
+                ..Default::default()
+            };
+            pm.draw_pixmap(
+                0,
+                0,
+                t.as_ref().as_ref(),
+                &paint,
+                ts.pre_translate(area.cx() - tw / 2.0, area.cy() - th / 2.0)
+                    .pre_scale(k, k),
+                None,
+            );
+        }
+        None if !cell.local => {
+            draw::icon(pm, "upload", area.cx(), area.cy() - 8.0, 1.0, p.accent, ts);
+            label_centered(
+                pm,
+                Weight::Regular,
+                SMALL,
+                "Só no vkdl.link",
+                area.cx(),
+                area.cy() + 16.0,
+                p.muted,
+                ts,
+            );
+        }
+        None => {}
+    }
+    if cell.uploaded && cell.local {
+        let mut m = Pb::new();
+        m.circle(area.right() - 11.0, area.y + 11.0, 11.0);
+        draw::fill(pm, m.finish(), [0.0, 0.0, 0.0], 0.65, ts);
+        draw::icon(
+            pm,
+            "upload",
+            area.right() - 11.0,
+            area.y + 11.0,
+            0.62,
+            p.accent,
+            ts,
+        );
+    }
+    if let Some(busy) = cell.busy {
+        draw::fill(pm, rr(area, 6.0), [0.0, 0.0, 0.0], 0.55, ts);
+        label_centered(
+            pm,
+            Weight::Bold,
+            SMALL,
+            busy,
+            area.cx(),
+            area.cy(),
+            [1.0, 1.0, 1.0],
+            ts,
+        );
+    }
+    label_centered(
+        pm,
+        Weight::Regular,
+        SMALL,
+        &cell.label,
+        c.cx(),
+        c.y + THUMB_H + 9.0,
+        if hover { p.text } else { p.muted },
+        ts,
+    );
+    if hover {
+        outline(pm, c, 10.0, p.accent, 1.0, 2.0, ts);
+    } else {
+        outline(pm, c, 10.0, p.border.0, p.border.1, 1.0, ts);
+    }
+}
+
+fn draw_menu(pm: &mut Pixmap, v: &View, l: &Layout, p: &Palette, ts: Transform) {
+    let (Some(m), Some(r)) = (&v.menu, l.menu) else {
+        return;
+    };
+    draw::fill(
+        pm,
+        rr(R::new(r.x + 1.0, r.y + 3.0, r.w, r.h), 10.0),
+        [0.0, 0.0, 0.0],
+        0.22,
+        ts,
+    );
+    draw::fill(pm, rr(r, 10.0), p.surface, 1.0, ts);
+    outline(pm, r, 10.0, p.border.0, p.border.1, 1.0, ts);
+    for (k, opt) in m.opts.iter().enumerate() {
+        let Some(b) = l.rect(Btn::MenuItem(k)) else {
+            continue;
+        };
+        if v.hover == Some(Btn::MenuItem(k)) || v.pressed == Some(Btn::MenuItem(k)) {
+            let c = if opt.danger() { p.error } else { p.accent };
+            draw::fill(pm, rr(b, 6.0), c, 0.14, ts);
+        }
+        let fg = if opt.danger() { p.error } else { p.text };
+        let cap = BODY * 0.73;
+        draw::text(
+            pm,
+            Weight::Regular,
+            BODY,
+            opt.label(),
+            b.x + 10.0,
+            b.cy() + cap / 2.0,
+            fg,
+            1.0,
+            ts,
+        );
+        if k + 1 < m.opts.len() && opt.danger() != m.opts[k + 1].danger() {
+            draw::fill(
+                pm,
+                draw::rect_path(b.x, b.bottom(), b.w, 1.0),
+                p.border.0,
+                p.border.1,
+                ts,
+            );
+        }
+    }
 }
 
 fn rr(r: R, radius: f32) -> Option<tiny_skia::Path> {
@@ -688,7 +1211,7 @@ fn draw_status(pm: &mut Pixmap, v: &View, l: &Layout, p: &Palette, ts: Transform
 
 fn draw_footer(pm: &mut Pixmap, v: &View, l: &Layout, p: &Palette, ts: Transform) {
     let y = l.footer_y;
-    let h = l.top + CONTENT_H - y;
+    let h = FOOTER_H;
     draw::fill(pm, draw::rect_path(0.0, y, WIDTH, h), p.footer, 1.0, ts);
     draw::fill(
         pm,
@@ -697,14 +1220,27 @@ fn draw_footer(pm: &mut Pixmap, v: &View, l: &Layout, p: &Palette, ts: Transform
         p.border.1,
         ts,
     );
+    let (color, msg) = match (&v.msg, v.tab) {
+        (Some((tone, m)), Tab::Gallery) => (p.tone(*tone), m.clone()),
+        (None, Tab::Gallery) if v.gallery_loaded => (
+            p.muted,
+            match v.cells.len() {
+                1 => "1 recorte".into(),
+                n => format!("{n} recortes"),
+            },
+        ),
+        _ => (p.muted, "As mudanças valem na hora e ficam salvas.".into()),
+    };
+    let max_w = WIDTH - 2.0 * PAD - 104.0 - 16.0;
+    let line = clamp_lines(wrap(Weight::Regular, SMALL, &msg, max_w), 1, max_w);
     draw::text(
         pm,
         Weight::Regular,
         SMALL,
-        "As mudanças valem na hora e ficam salvas.",
+        line.first().map_or("", String::as_str),
         PAD,
         y + h / 2.0 + 4.0,
-        p.muted,
+        color,
         1.0,
         ts,
     );
@@ -806,13 +1342,17 @@ mod tests {
         for m in states() {
             let v = m.1.view();
             let l = layout(&v);
+            if v.tab == Tab::Gallery {
+                continue;
+            }
             assert!(
-                l.status_box.bottom() + 12.0 <= l.footer_y,
-                "{}: caixa de situação invade o rodapé ({} > {})",
+                l.auto_card.bottom() + 12.0 <= l.footer_y,
+                "{}: envio automático invade o rodapé ({} > {})",
                 m.0,
-                l.status_box.bottom(),
+                l.auto_card.bottom(),
                 l.footer_y
             );
+            assert!(l.status_box.bottom() + 12.0 <= l.auto_title_y - TITLE);
         }
     }
 
@@ -868,8 +1408,104 @@ mod tests {
                     .into(),
             );
             push("error", e);
+            let mut a = model(light, false);
+            a.auto_upload = true;
+            a.hover = Some(Btn::AutoUpload);
+            push("auto-upload", a);
+            let mut g = model(light, true);
+            g.tab = Tab::Gallery;
+            g.set_entries(sample_entries());
+            for (i, it) in g.gallery.items.iter_mut().enumerate() {
+                if it.entry.path.is_some() {
+                    it.thumb = Some(Rc::new(sample_thumb(i)));
+                }
+            }
+            g.gallery.items[1].busy = Some("Enviando…");
+            g.hover = Some(Btn::Thumb(2));
+            push("gallery", g.clone());
+            let (x, y) = {
+                let r = layout(&g.view()).rect(Btn::Thumb(4)).unwrap();
+                (r.cx(), r.cy())
+            };
+            g.right_click(x, y);
+            g.hover = Some(Btn::MenuItem(2));
+            push("gallery-menu", g.clone());
+            g.gallery.menu = None;
+            g.set_msg(Tone::Ok, "Link copiado: https://vkdl.link/aB3dE9xQ.png");
+            g.wheel(-3.0);
+            push("gallery-scrolled", g);
+            let mut e = model(light, false);
+            e.tab = Tab::Gallery;
+            e.set_entries(Vec::new());
+            push("gallery-empty", e);
         }
         out
+    }
+
+    fn sample_entries() -> Vec<crate::gallery::Entry> {
+        (0..11)
+            .map(|i| crate::gallery::Entry {
+                path: (i != 3).then(|| format!("/img/{i}.png").into()),
+                upload: (i % 3 == 0).then(|| crate::upload::Uploaded {
+                    url: format!("https://vkdl.link/{i}.png"),
+                    delete_url: String::new(),
+                    delete_token: String::new(),
+                }),
+                time: 1_780_000_000 - i * 3600,
+            })
+            .collect()
+    }
+
+    fn sample_thumb(i: usize) -> Pixmap {
+        let (w, h) = if i.is_multiple_of(2) {
+            (238, 140)
+        } else {
+            (120, 168)
+        };
+        let mut pm = Pixmap::new(w, h).unwrap();
+        let hue = [
+            (220, 80, 70),
+            (60, 140, 220),
+            (90, 180, 110),
+            (230, 180, 60),
+        ][i % 4];
+        pm.fill(Color::from_rgba8(hue.0, hue.1, hue.2, 255));
+        let mut p = Pb::new();
+        p.rect(10.0, 10.0, w as f32 * 0.6, 14.0);
+        draw::fill(
+            &mut pm,
+            p.finish(),
+            [1.0, 1.0, 1.0],
+            0.85,
+            Transform::identity(),
+        );
+        pm
+    }
+
+    #[test]
+    fn gallery_hit_testing() {
+        for (name, m) in states() {
+            let v = m.view();
+            let l = layout(&v);
+            for (b, r) in &l.buttons {
+                if v.menu.is_some() && !matches!(b, Btn::MenuItem(_)) {
+                    continue;
+                }
+                assert_eq!(hit(&v, r.cx(), r.cy()), Some(*b), "{name}: {b:?}");
+            }
+            for (i, (a, ra)) in l.buttons.iter().enumerate() {
+                for (b, rb) in &l.buttons[i + 1..] {
+                    if matches!(a, Btn::MenuItem(_)) != matches!(b, Btn::MenuItem(_)) {
+                        continue; // o menu fica por cima
+                    }
+                    let overlap = ra.x < rb.right()
+                        && rb.x < ra.right()
+                        && ra.y < rb.bottom()
+                        && rb.y < ra.bottom();
+                    assert!(!overlap, "{name}: {a:?} × {b:?}");
+                }
+            }
+        }
     }
 
     /// Gera `target/settings-snapshots/*.png` (1× e 2×) para revisão visual.
