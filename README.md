@@ -43,7 +43,7 @@ Baixe a versão mais recente para o seu sistema. Todos os arquivos estão na [p�
 | | [`recortei-windows-x86_64.zip`](https://github.com/FabioHAraujo/Recortei/releases/latest/download/recortei-windows-x86_64.zip) | Versão portátil, sem instalar |
 | **Debian, Ubuntu, Mint…** | [`recortei-linux-amd64.deb`](https://github.com/FabioHAraujo/Recortei/releases/latest/download/recortei-linux-amd64.deb) | Pacote `.deb` |
 | **Fedora, openSUSE…** | [`recortei-linux-x86_64.rpm`](https://github.com/FabioHAraujo/Recortei/releases/latest/download/recortei-linux-x86_64.rpm) | Pacote `.rpm` |
-| **Arch, Manjaro, EndeavourOS…** | [`recortei-0.1.1-1-x86_64.pkg.tar.zst`](https://github.com/FabioHAraujo/Recortei/releases/download/v0.1.1/recortei-0.1.1-1-x86_64.pkg.tar.zst) | Pacote do `pacman` |
+| **Arch, Manjaro, EndeavourOS…** | [`recortei-0.2.0-1-x86_64.pkg.tar.zst`](https://github.com/FabioHAraujo/Recortei/releases/download/v0.2.0/recortei-0.2.0-1-x86_64.pkg.tar.zst) | Pacote do `pacman` |
 | **Outras distros** (x86_64) | [`recortei-linux-x86_64.tar.gz`](https://github.com/FabioHAraujo/Recortei/releases/latest/download/recortei-linux-x86_64.tar.gz) | Binário + `install.sh` para o seu usuário |
 
 Para conferir um arquivo baixado no Linux, com ele e o `SHA256SUMS` na mesma pasta:
@@ -84,7 +84,7 @@ sudo apt install ./recortei-linux-amd64.deb
 sudo dnf install ./recortei-linux-x86_64.rpm      # ou: sudo zypper install ./recortei-linux-x86_64.rpm
 
 # Arch Linux e derivados
-sudo pacman -U ./recortei-0.1.1-1-x86_64.pkg.tar.zst
+sudo pacman -U ./recortei-0.2.0-1-x86_64.pkg.tar.zst
 ```
 
 Depois, abra o **Recortei** pelo menu de aplicativos. Na primeira vez, ele faz sozinho a configuração do seu usuário: inicia junto com a sessão, registra o atalho de captura (**PrintScreen**) no GNOME e dá a permissão de captura do xdg-desktop-portal. Para refazer essa configuração quando quiser:
@@ -97,7 +97,7 @@ recortei --setup
 
 ```bash
 tar xzf recortei-linux-x86_64.tar.gz
-cd recortei-0.1.1-linux-x86_64
+cd recortei-0.2.0-linux-x86_64
 ./install.sh
 ```
 

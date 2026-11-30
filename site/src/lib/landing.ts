@@ -3,7 +3,7 @@
 export const repo = "https://github.com/FabioHAraujo/Recortei";
 export const releases = `${repo}/releases`;
 export const license = `${repo}/blob/main/LICENSE`;
-export const version = "0.1.1";
+export const version = "0.2.0";
 // Arquivos anexados à release pelo workflow de release. Os nomes sem versão sempre apontam para a
 // última release; o pacote do Arch leva a versão no nome, então o link aponta para a tag.
 const latest = `${releases}/latest/download`;
@@ -70,7 +70,7 @@ export const messages = {
 		menuTitle: "Navegação",
 		github: "GitHub",
 		introduction: "Apresentação",
-		eyebrow: "Open source · GPL-3.0 · v0.1.1",
+		eyebrow: "Open source · GPL-3.0 · v0.2.0",
 		headline: "Aperte PrintScreen. Recorte, anote e",
 		headlineWord: "compartilhe.",
 		leadBefore: "Sem",
@@ -93,9 +93,9 @@ export const messages = {
 		],
 		stepsTitle: "Do atalho ao link em três passos",
 		steps: [
-			{ title: "Selecione", body: "Aperte PrintScreen e arraste sobre a área. Funciona com vários monitores; o botão direito recomeça a seleção." },
+			{ title: "Selecione", body: "Aperte PrintScreen e arraste sobre a área, ou passe o mouse sobre uma janela, painel ou botão e clique para pegar só ele (a roda do mouse escolhe um elemento maior ou menor). Funciona com vários monitores; o botão direito recomeça a seleção." },
 			{ title: "Anote", body: "A barra aparece logo abaixo do recorte: setas, caixas, texto, marca-texto, numeração e pixelização para esconder dados." },
-			{ title: "Compartilhe", body: "Enter copia a imagem e salva em Imagens/Recortei. Ctrl+U envia para o vkdl.link e já copia o link." },
+			{ title: "Compartilhe", body: "Enter copia a imagem e salva em Imagens/Recortei. Ctrl+U envia para o vkdl.link e já copia o link; com o envio automático ligado, todo recorte vira link." },
 		],
 		featuresTitle: "Tudo o que um print precisa, nada além",
 		featuresLead: "Cada ferramenta tem a sua tecla. A ferramenta, a cor e a espessura escolhidas ficam salvas para a próxima vez.",
@@ -141,7 +141,8 @@ export const messages = {
 		shortcutsTitle: "Atalhos para não tirar a mão do teclado",
 		shortcuts: [
 			{ keys: [["PrintScreen"]], label: "Abre a captura (de novo: confirma); troque nas Configurações" },
-			{ keys: [["Enter"], ["Ctrl", "C"]], label: "Copia a imagem e salva em Imagens/Recortei" },
+			{ keys: [["Enter"]], label: "Copia a imagem e salva em Imagens/Recortei (com envio automático: envia e copia o link)" },
+			{ keys: [["Ctrl", "C"]], label: "Copia a imagem e salva, sempre" },
 			{ keys: [["Ctrl", "U"]], label: "Envia para o vkdl.link e copia o link" },
 			{ keys: [["1"], ["7"]], label: "Troca a cor (1 a 7)", range: true },
 			{ keys: [["+"], ["−"]], label: "Espessura (ou a roda do mouse)" },
@@ -156,7 +157,7 @@ export const messages = {
 		cli: [
 			{ cmd: "recortei", label: "inicia na bandeja" },
 			{ cmd: "recortei --capture", label: "captura agora (inicia o app se preciso)" },
-			{ cmd: "recortei --settings", label: "abre as Configurações (atalho de captura)" },
+			{ cmd: "recortei --settings", label: "abre as Configurações (atalho, envio automático e Galeria)" },
 			{ cmd: "recortei --quit", label: "encerra a instância em execução" },
 			{ cmd: "recortei --setup", label: "Linux: refaz a configuração (autostart e atalho do GNOME)" },
 			{ cmd: "recortei --unsetup", label: "Linux: tira o início automático e o atalho do GNOME (use ao desinstalar)" },
@@ -203,7 +204,7 @@ export const messages = {
 		menuTitle: "Navigation",
 		github: "GitHub",
 		introduction: "Introduction",
-		eyebrow: "Open source · GPL-3.0 · v0.1.1",
+		eyebrow: "Open source · GPL-3.0 · v0.2.0",
 		headline: "Press PrintScreen. Crop, annotate and",
 		headlineWord: "share.",
 		leadBefore: "No",
@@ -226,9 +227,9 @@ export const messages = {
 		],
 		stepsTitle: "From shortcut to link in three steps",
 		steps: [
-			{ title: "Select", body: "Press PrintScreen and drag over the area. Works across monitors; right-click starts the selection over." },
+			{ title: "Select", body: "Press PrintScreen and drag over the area, or hover a window, panel or button and click to grab it (the mouse wheel picks a bigger or smaller element). Works across monitors; right-click starts the selection over." },
 			{ title: "Annotate", body: "The toolbar shows up right below the crop: arrows, boxes, text, highlighter, numbering and pixelation to hide data." },
-			{ title: "Share", body: "Enter copies the image and saves it to Pictures/Recortei. Ctrl+U uploads to vkdl.link and copies the link." },
+			{ title: "Share", body: "Enter copies the image and saves it to Pictures/Recortei. Ctrl+U uploads to vkdl.link and copies the link, or turn on auto-upload so every capture becomes a link." },
 		],
 		featuresTitle: "Everything a screenshot needs, nothing more",
 		featuresLead: "Every tool has its own key. The tool, color and stroke you pick are remembered for next time.",
@@ -274,7 +275,8 @@ export const messages = {
 		shortcutsTitle: "Shortcuts that keep your hands on the keyboard",
 		shortcuts: [
 			{ keys: [["PrintScreen"]], label: "Starts a capture (again: confirms); change it in Settings" },
-			{ keys: [["Enter"], ["Ctrl", "C"]], label: "Copies the image and saves it to Pictures/Recortei" },
+			{ keys: [["Enter"]], label: "Copies the image and saves it to Pictures/Recortei (with auto-upload: uploads and copies the link)" },
+			{ keys: [["Ctrl", "C"]], label: "Always copies the image and saves it" },
 			{ keys: [["Ctrl", "U"]], label: "Uploads to vkdl.link and copies the link" },
 			{ keys: [["1"], ["7"]], label: "Switches color (1 to 7)", range: true },
 			{ keys: [["+"], ["−"]], label: "Stroke width (or the mouse wheel)" },
@@ -289,7 +291,7 @@ export const messages = {
 		cli: [
 			{ cmd: "recortei", label: "starts in the tray" },
 			{ cmd: "recortei --capture", label: "captures now (starts the app if needed)" },
-			{ cmd: "recortei --settings", label: "opens Settings (capture shortcut)" },
+			{ cmd: "recortei --settings", label: "opens Settings (shortcut, auto-upload and Gallery)" },
 			{ cmd: "recortei --quit", label: "quits the running instance" },
 			{ cmd: "recortei --setup", label: "Linux: redoes the setup (autostart and GNOME shortcut)" },
 			{ cmd: "recortei --unsetup", label: "Linux: removes autostart and the GNOME shortcut (use it when uninstalling)" },
