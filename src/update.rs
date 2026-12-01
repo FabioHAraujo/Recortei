@@ -10,8 +10,14 @@
 //! - roda `<novo> --version` para conferir que ele abre nesta máquina e troca
 //!   o executável no lugar (`self-replace`). A versão nova vale no próximo
 //!   início, e o menu da bandeja oferece "Reiniciar para atualizar";
-//! - instalado por um gerenciador de pacotes (`/usr`, `/opt`…) ou numa pasta
-//!   sem permissão de escrita, só avisa que há versão nova.
+//! - instalado por `.deb`/`.rpm` em `/usr` (ou `/opt`), baixa o pacote da
+//!   release, confere a assinatura do mesmo jeito e guarda em
+//!   `<config>/recortei/update/`. O menu da bandeja oferece "Atualizar para
+//!   x.y.z": um clique abre o pedido de senha do sistema (polkit/pkexec) e o
+//!   `dpkg`/`rpm` instala o pacote — o banco de pacotes fica em dia. O app
+//!   fecha e o instalador o reabre já na versão nova;
+//! - pacote do Arch, `/nix`, `/snap`, Flatpak ou pasta sem escrita e sem
+//!   `pkexec`: só avisa que há versão nova.
 //!
 //! Fica desligado nas builds de debug e com `RECORTEI_NO_UPDATE=1`. Para
 //! testar com outro servidor, `RECORTEI_UPDATE_URL` troca o endereço do
@@ -42,12 +48,16 @@ const FIRST_CHECK: Duration = Duration::from_secs(30);
 const EVERY: Duration = Duration::from_secs(60 * 60);
 const MAX_MANIFEST: u64 = 256 * 1024;
 const MAX_BINARY: u64 = 64 * 1024 * 1024;
+const MAX_PACKAGE: u64 = 128 * 1024 * 1024;
 
 #[derive(Deserialize)]
 struct Manifest {
     version: String,
     #[serde(default)]
     platforms: HashMap<String, Asset>,
+    /// Pacotes por gerenciador (`deb`, `rpm`), para instalações em `/usr`.
+    #[serde(default)]
+    packages: HashMap<String, Asset>,
 }
 
 #[derive(Deserialize)]
@@ -56,12 +66,38 @@ struct Asset {
     signature: String,
 }
 
+/// Gerenciador de pacotes que instalou o Recortei em `/usr` ou `/opt`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pkg {
+    Deb,
+    Rpm,
+}
+
+impl Pkg {
+    fn key(self) -> &'static str {
+        match self {
+            Pkg::Deb => "deb",
+            Pkg::Rpm => "rpm",
+        }
+    }
+
+    /// Nome do pacote na release; a assinatura vale para este nome.
+    pub fn asset_name(self) -> &'static str {
+        match self {
+            Pkg::Deb => "recortei-linux-amd64.deb",
+            Pkg::Rpm => "recortei-linux-x86_64.rpm",
+        }
+    }
+}
+
 /// O que dá para fazer com uma versão nova nesta instalação.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Mode {
     /// Troca o executável que está neste caminho.
     Replace(PathBuf),
-    /// Só avisa (pacote do sistema ou pasta sem escrita).
+    /// Instala o pacote novo com o gerenciador, via polkit (pede senha).
+    Package(Pkg),
+    /// Só avisa (pacote sem suporte ou pasta sem escrita).
     Notify,
 }
 
@@ -69,6 +105,8 @@ enum Mode {
 enum Found {
     /// Já trocada no disco: vale ao reiniciar o executável deste caminho.
     Ready(String, PathBuf),
+    /// Pacote baixado e conferido: vale ao instalá-lo (versão, arquivo).
+    Package(String, PathBuf),
     /// Existe, mas a instalação não se atualiza sozinha.
     Available(String),
 }
@@ -104,6 +142,10 @@ pub fn start(proxy: EventLoopProxy<UserEvent>) {
                     let _ = proxy.send_event(UserEvent::UpdateReady(version, exe));
                     return; // o executável já é o novo; continua depois de reiniciar
                 }
+                Ok(Some(Found::Package(version, file))) => {
+                    let _ = proxy.send_event(UserEvent::UpdatePackageReady(version, file));
+                    return; // o pacote está no disco; o menu instala com um clique
+                }
                 Ok(Some(Found::Available(version))) => {
                     announced = Some(version.clone());
                     let _ = proxy.send_event(UserEvent::UpdateAvailable(version));
@@ -120,14 +162,58 @@ fn mode() -> Option<Mode> {
     let exe = std::env::current_exe().ok()?;
     #[cfg(target_os = "linux")]
     let exe = std::fs::canonicalize(&exe).ok()?;
+    #[cfg(target_os = "linux")]
+    {
+        // /usr e /opt: se um gerenciador nosso instalou e o polkit está
+        // disponível, atualiza pelo pacote (com senha); senão só avisa.
+        if exe.starts_with("/usr") || exe.starts_with("/opt") {
+            return Some(match owned_by(&exe).and_then(|p| has_pkexec().then_some(p)) {
+                Some(pkg) => Mode::Package(pkg),
+                None => Mode::Notify,
+            });
+        }
+        if ["/nix", "/snap", "/app"].iter().any(|p| exe.starts_with(p)) {
+            return Some(Mode::Notify);
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
     let system = ["/usr", "/opt", "/nix", "/snap", "/app"];
-    if cfg!(target_os = "linux") && system.iter().any(|p| exe.starts_with(p)) {
+    #[cfg(not(target_os = "linux"))]
+    if system.iter().any(|p| exe.starts_with(p)) {
         return Some(Mode::Notify);
     }
     if !writable(exe.parent()?) {
         return Some(Mode::Notify);
     }
     Some(Mode::Replace(exe))
+}
+
+/// Qual gerenciador instalou este executável, se foi um pacote nosso.
+#[cfg(target_os = "linux")]
+fn owned_by(exe: &Path) -> Option<Pkg> {
+    let owns = |cmd: &str, args: &[&str]| {
+        Command::new(cmd)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    if owns("dpkg-query", &["-S", &exe.to_string_lossy()]) {
+        Some(Pkg::Deb)
+    } else if owns("rpm", &["-qf", &exe.to_string_lossy()]) {
+        Some(Pkg::Rpm)
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn has_pkexec() -> bool {
+    ["/usr/bin/pkexec", "/usr/local/bin/pkexec"]
+        .iter()
+        .any(|p| Path::new(p).is_file())
 }
 
 fn writable(dir: &Path) -> bool {
@@ -176,6 +262,18 @@ fn check(mode: &Mode, announced: Option<&str>) -> Result<Option<Found>, String> 
     if !is_newer(&version, CURRENT) || announced == Some(version.as_str()) {
         return Ok(None);
     }
+    if let Mode::Package(pkg) = mode {
+        let Some(asset) = manifest.packages.get(pkg.key()) else {
+            // release ainda sem pacote assinado (ex.: anterior à 0.2.1)
+            return Ok(Some(Found::Available(version)));
+        };
+        let bin = download(&agent, &asset.url, MAX_PACKAGE)?;
+        verify(PUBLIC_KEY, &bin, &asset.signature, pkg.asset_name())?;
+        let file = staged_package(&version, pkg)?;
+        std::fs::write(&file, &bin)
+            .map_err(|e| format!("falha ao gravar {}: {e}", file.display()))?;
+        return Ok(Some(Found::Package(version, file)));
+    }
     let platform = platform_key();
     let (Mode::Replace(exe), Some(asset)) = (mode, manifest.platforms.get(&platform)) else {
         return Ok(Some(Found::Available(version)));
@@ -189,6 +287,30 @@ fn check(mode: &Mode, announced: Option<&str>) -> Result<Option<Found>, String> 
     )?;
     install(exe, &bin, &version)?;
     Ok(Some(Found::Ready(version, exe.clone())))
+}
+
+/// Onde o pacote baixado espera o clique em "Atualizar":
+/// `<config>/recortei/update/recortei-<versão>.<ext>`. Limpa pacotes de outras
+/// versões que tenham sobrado.
+fn staged_package(version: &str, pkg: &Pkg) -> Result<PathBuf, String> {
+    let dir = crate::config::config_file()
+        .parent()
+        .ok_or("pasta de configuração inválida")?
+        .join("update");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("falha ao criar {}: {e}", dir.display()))?;
+    let ext = match pkg {
+        Pkg::Deb => "deb",
+        Pkg::Rpm => "rpm",
+    };
+    let file = dir.join(format!("recortei-{version}.{ext}"));
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for old in entries.flatten().map(|e| e.path()) {
+            if old != file && old.extension().is_some_and(|e| e == ext) {
+                let _ = std::fs::remove_file(old);
+            }
+        }
+    }
+    Ok(file)
 }
 
 /// `a` é mais nova que `b`? Compara `x.y.z` numericamente; sufixos (`-rc1`)
@@ -317,6 +439,105 @@ pub fn relaunch(exe: &Path) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// Lado do usuário no "Atualizar para x.y.z": abre o pedido de senha do
+/// sistema (polkit) para rodar `recortei --apply-update <pacote>` como root.
+/// O app antigo continua rodando até a instalação terminar; quem o fecha e
+/// reabre na versão nova é o processo filho. Cancelar o diálogo não é erro.
+#[cfg(target_os = "linux")]
+pub fn install_package(file: &Path) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let out = Command::new("pkexec")
+        .arg("env")
+        .arg(format!("RECORTEI_PARENT_PID={}", std::process::id()))
+        .args(
+            ["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY"]
+                .iter()
+                .filter_map(|k| std::env::var(k).ok().map(|v| format!("{k}={v}"))),
+        )
+        .arg(exe)
+        .arg("--apply-update")
+        .arg(file)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("falha ao abrir o pedido de senha (pkexec): {e}"))?;
+    match out.status.code() {
+        Some(0) => Ok(()),
+        // 126: diálogo recusado; 127: sem agente de autenticação na sessão
+        Some(126) | Some(127) => Err("atualização cancelada no pedido de senha".into()),
+        _ => {
+            let err = String::from_utf8_lossy(&out.stderr);
+            let err = err.trim();
+            Err(if err.is_empty() {
+                format!("a instalação falhou ({})", out.status)
+            } else {
+                err.to_owned()
+            })
+        }
+    }
+}
+
+/// Instala o pacote já baixado e conferido, como root, e reabre o app como o
+/// usuário da sessão. Roda no processo filho do `pkexec` (`--apply-update`);
+/// o pedido de senha é o diálogo do próprio polkit.
+#[cfg(target_os = "linux")]
+pub fn apply_package(file: &Path, pkg: Pkg) -> Result<(), String> {
+    let uid: u32 = std::env::var("PKEXEC_UID")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .ok_or("sem PKEXEC_UID: rode pelo pedido de senha do sistema")?;
+    if !file.is_file() {
+        return Err(format!("pacote não encontrado: {}", file.display()));
+    }
+    let status = match pkg {
+        Pkg::Deb => Command::new("dpkg")
+            .arg("-i")
+            .arg(file)
+            .status()
+            .map_err(|e| format!("falha ao rodar dpkg: {e}"))?,
+        Pkg::Rpm => Command::new("rpm")
+            .arg("-U")
+            .arg(file)
+            .status()
+            .map_err(|e| format!("falha ao rodar rpm: {e}"))?,
+    };
+    if !status.success() {
+        return Err(format!("o gerenciador de pacotes falhou ({status})"));
+    }
+    let _ = std::fs::remove_file(file);
+    relaunch_as(uid)
+}
+
+/// Reabre o Recortei como o usuário `uid`, com o ambiente da sessão dele
+/// (DISPLAY, WAYLAND_DISPLAY, D-Bus), para a bandeja voltar ao normal.
+#[cfg(target_os = "linux")]
+fn relaunch_as(uid: u32) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut cmd = Command::new("runuser");
+    cmd.arg("-u")
+        .arg(format!("#{uid}"))
+        .arg("--")
+        .arg("env")
+        .arg(format!("XDG_RUNTIME_DIR=/run/user/{uid}"))
+        .arg(format!("DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus"));
+    for key in ["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY"] {
+        if let Some(v) = std::env::var_os(key) {
+            cmd.arg(format!("{key}={}", v.to_string_lossy()));
+        }
+    }
+    cmd.arg(exe).arg("--after-update");
+    if let Ok(pid) = std::env::var("RECORTEI_PARENT_PID") {
+        if pid.parse::<u32>().is_ok() {
+            cmd.arg(pid);
+        }
+    }
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("falha ao reabrir o Recortei: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -381,5 +602,24 @@ mod tests {
             asset_name("0.1.1", "linux-x86_64"),
             "recortei-0.1.1-linux-x86_64"
         );
+    }
+
+    #[test]
+    fn manifest_with_packages() {
+        let json = r#"{
+            "version": "9.9.9",
+            "platforms": {"linux-x86_64": {"url": "u", "signature": "s"}},
+            "packages": {
+                "deb": {"url": "d", "signature": "ds"},
+                "rpm": {"url": "r", "signature": "rs"}
+            }
+        }"#;
+        let m: Manifest = serde_json::from_slice(json.as_bytes()).unwrap();
+        assert_eq!(m.packages[Pkg::Deb.key()].url, "d");
+        assert_eq!(Pkg::Rpm.asset_name(), "recortei-linux-x86_64.rpm");
+        // latest.json antigo, sem pacotes: continua válido
+        let old: Manifest =
+            serde_json::from_slice(br#"{"version":"0.1.1","platforms":{}}"#).unwrap();
+        assert!(old.packages.is_empty());
     }
 }

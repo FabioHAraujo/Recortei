@@ -1,6 +1,6 @@
 [package]
 name = "recortei"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "Captura de área de tela com anotações, leve e nativa (Windows e Linux)"
 license = "GPL-3.0-or-later"

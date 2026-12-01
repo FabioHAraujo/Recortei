@@ -408,9 +408,24 @@ jobs:
             platforms=$(jq --arg p "$plat" --arg url "$base/$f" --arg sig "$sig" \
               '. + {($p): {signature: $sig, url: $url}}' <<<"$platforms")
           done
+          # Pacotes .deb/.rpm: mesma assinatura, para o "Atualizar para x.y.z"
+          # das instalações em /usr (src/update.rs instala via polkit).
+          packages='{}'
+          for pkg in deb:recortei-linux-amd64.deb rpm:recortei-linux-x86_64.rpm; do
+            key="${pkg%%:*}"
+            f="${pkg#*:}"
+            cp "dist/$f" "$sigdir/$f"
+            npx --yes @tauri-apps/cli@2.12.6 signer sign "$sigdir/$f"
+            sig=$(tr -d '\r\n' < "$sigdir/$f.sig")
+            echo "$sig" | base64 -d > "$sigdir/$f.minisig"
+            minisign -V -m "$sigdir/$f" -x "$sigdir/$f.minisig" -P "$pub"
+            packages=$(jq --arg p "$key" --arg url "$base/$f" --arg sig "$sig" \
+              '. + {($p): {signature: $sig, url: $url}}' <<<"$packages")
+          done
           jq -n --arg v "$VERSION" --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             --rawfile notes ".github/release-notes/${TAG}.md" --argjson platforms "$platforms" \
-            '{version: $v, notes: $notes, pub_date: $date, platforms: $platforms}' > dist/latest.json
+            --argjson packages "$packages" \
+            '{version: $v, notes: $notes, pub_date: $date, platforms: $platforms, packages: $packages}' > dist/latest.json
           jq '.notes |= .[:80]' dist/latest.json
 
       - name: Confere os arquivos e gera o SHA256SUMS

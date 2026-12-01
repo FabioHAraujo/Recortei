@@ -72,9 +72,13 @@ pub enum UserEvent {
     Uploaded(Result<String, String>, Result<std::path::PathBuf, String>),
     /// Versão nova já baixada, conferida e trocada no disco (versão, executável).
     UpdateReady(String, std::path::PathBuf),
-    /// Versão nova que esta instalação não aplica sozinha (pacote do sistema).
+    /// Pacote `.deb`/`.rpm` novo baixado e conferido (versão, arquivo).
+    UpdatePackageReady(String, std::path::PathBuf),
+    /// Versão nova que esta instalação não aplica sozinha.
     UpdateAvailable(String),
-    /// Menu da bandeja "Reiniciar para atualizar".
+    /// Resultado do pedido de senha e da instalação do pacote (erro, se houve).
+    UpdateInstall(Result<(), String>),
+    /// Menu da bandeja "Reiniciar para atualizar" / "Atualizar para x.y.z".
     Restart,
 }
 
@@ -136,6 +140,10 @@ pub struct App {
     started: bool,
     /// Executável já atualizado, aberto pelo "Reiniciar para atualizar".
     update_exe: Option<std::path::PathBuf>,
+    /// Pacote novo esperando o clique em "Atualizar para x.y.z" (versão, arquivo).
+    update_pkg: Option<(String, std::path::PathBuf)>,
+    /// Pedido de senha/instalação do pacote em andamento (ignora cliques repetidos).
+    installing: bool,
     /// Contador de capturas (ver [`Session::id`]).
     shots: u64,
     /// Geração da leitura da Galeria; muda para cancelar a anterior.
@@ -182,6 +190,8 @@ pub fn run(server: platform::Server, startup: Startup) -> Result<(), String> {
         wayland: false,
         started: false,
         update_exe: None,
+        update_pkg: None,
+        installing: false,
         shots: 0,
         gallery_gen: Arc::new(AtomicU64::new(0)),
         gallery_want: Arc::new(AtomicUsize::new(0)),
@@ -986,6 +996,20 @@ impl ApplicationHandler<UserEvent> for App {
                     ),
                 );
             }
+            UserEvent::UpdatePackageReady(version, file) => {
+                if let Some(t) = &mut self.tray {
+                    t.set_update(&format!("Atualizar para {version}"));
+                }
+                output::notify(
+                    "Atualização do Recortei pronta",
+                    &format!(
+                        "A versão {version} já foi baixada e conferida. \
+                         Clique em “Atualizar para {version}” no ícone da bandeja; \
+                         o sistema pede a senha de administrador e o Recortei reabre atualizado."
+                    ),
+                );
+                self.update_pkg = Some((version, file));
+            }
             UserEvent::UpdateAvailable(version) => output::notify(
                 &format!("Recortei {version} disponível"),
                 &if cfg!(target_os = "linux") {
@@ -997,11 +1021,33 @@ impl ApplicationHandler<UserEvent> for App {
                     format!("Baixe a versão nova em {}.", crate::update::RELEASES_URL)
                 },
             ),
+            UserEvent::UpdateInstall(result) => match result {
+                // o instalador (root) reabre o app na versão nova; este sai
+                Ok(()) => el.exit(),
+                Err(e) => {
+                    self.installing = false;
+                    // cancelar o pedido de senha é escolha do usuário, não falha
+                    if !e.starts_with("atualização cancelada") {
+                        output::notify("Falha ao atualizar o Recortei", &e);
+                    }
+                }
+            },
             UserEvent::Restart => {
                 if let Some(exe) = &self.update_exe {
                     match crate::update::relaunch(exe) {
                         Ok(()) => el.exit(),
                         Err(e) => output::notify("Falha ao reiniciar o Recortei", &e),
+                    }
+                } else if let Some((_, file)) = &self.update_pkg {
+                    #[cfg(target_os = "linux")]
+                    if !self.installing {
+                        self.installing = true;
+                        let p = self.proxy.clone();
+                        let file = file.clone();
+                        std::thread::spawn(move || {
+                            let r = crate::update::install_package(&file);
+                            let _ = p.send_event(UserEvent::UpdateInstall(r));
+                        });
                     }
                 }
             }

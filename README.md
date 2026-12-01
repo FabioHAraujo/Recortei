@@ -122,10 +122,11 @@ Na instalação pelo tar.gz, o `./install.sh --uninstall` já roda o `recortei -
 
 ### Atualizações
 
-A partir da 0.1.1, o Recortei se atualiza sozinho, sem passar pelo instalador. Pouco depois de abrir e depois de hora em hora, ele consulta a última release no GitHub. Quando há versão nova, baixa o executável em segundo plano, confere a assinatura com a chave embutida no app e troca o executável no lugar. A versão nova entra na próxima vez que o Recortei abrir; para usar na hora, clique em **Reiniciar para atualizar** no ícone da bandeja.
+A partir da 0.1.1, o Recortei se atualiza sozinho, sem passar pelo instalador. Pouco depois de abrir e depois de hora em hora, ele consulta a última release no GitHub. Quando há versão nova, baixa em segundo plano e confere a assinatura com a chave embutida no app.
 
-- **Windows** (instalador ou zip portátil) e **Linux pelo tar.gz** (`~/.local/bin`): atualizam sozinhos.
-- **Pacotes `.deb`, `.rpm` e Arch Linux**: quem atualiza é o gerenciador de pacotes; o Recortei só avisa que há versão nova.
+- **Windows** (instalador ou zip portátil) e **Linux pelo tar.gz** (`~/.local/bin`): o executável é trocado no lugar. A versão nova entra na próxima vez que o Recortei abrir; para usar na hora, clique em **Reiniciar para atualizar** no ícone da bandeja.
+- **Linux pelo `.deb` ou `.rpm`** (instalado em `/usr/bin`): o pacote novo é baixado e conferido do mesmo jeito. Clique em **Atualizar para x.y.z** no ícone da bandeja: o sistema pede a senha de administrador (polkit), o `dpkg`/`rpm` instala o pacote — o banco de pacotes fica em dia — e o Recortei reabre já na versão nova. Cancelar o pedido de senha não muda nada; dá para tentar de novo depois.
+- **Arch Linux, `/nix`, `/snap` e Flatpak**: quem atualiza é o gerenciador de pacotes; o Recortei só avisa que há versão nova.
 - Para desligar, defina a variável de ambiente `RECORTEI_NO_UPDATE=1`.
 
 ## Uso
