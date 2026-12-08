@@ -167,10 +167,12 @@ fn mode() -> Option<Mode> {
         // /usr e /opt: se um gerenciador nosso instalou e o polkit está
         // disponível, atualiza pelo pacote (com senha); senão só avisa.
         if exe.starts_with("/usr") || exe.starts_with("/opt") {
-            return Some(match owned_by(&exe).and_then(|p| has_pkexec().then_some(p)) {
-                Some(pkg) => Mode::Package(pkg),
-                None => Mode::Notify,
-            });
+            return Some(
+                match owned_by(&exe).and_then(|p| has_pkexec().then_some(p)) {
+                    Some(pkg) => Mode::Package(pkg),
+                    None => Mode::Notify,
+                },
+            );
         }
         if ["/nix", "/snap", "/app"].iter().any(|p| exe.starts_with(p)) {
             return Some(Mode::Notify);
@@ -518,7 +520,9 @@ fn relaunch_as(uid: u32) -> Result<(), String> {
         .arg("--")
         .arg("env")
         .arg(format!("XDG_RUNTIME_DIR=/run/user/{uid}"))
-        .arg(format!("DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus"));
+        .arg(format!(
+            "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus"
+        ));
     for key in ["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY"] {
         if let Some(v) = std::env::var_os(key) {
             cmd.arg(format!("{key}={}", v.to_string_lossy()));

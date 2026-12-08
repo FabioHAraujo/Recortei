@@ -120,6 +120,36 @@ fn portal_screenshot(c: &Connection) -> Result<Pixmap, String> {
     img
 }
 
+/// Fecha a visão geral do GNOME (tecla Super / grade de apps), se aberta.
+///
+/// Ela fica acima de qualquer janela, então taparia a sobreposição. É fechada
+/// só depois do print: a imagem congelada ainda mostra o menu, que assim pode
+/// ser recortado normalmente.
+fn close_overview(c: &Connection) {
+    const SHELL: &str = "org.gnome.Shell";
+    const PROPS: Option<&str> = Some("org.freedesktop.DBus.Properties");
+    let active = c
+        .call_method(
+            Some(SHELL),
+            "/org/gnome/Shell",
+            PROPS,
+            "Get",
+            &(SHELL, "OverviewActive"),
+        )
+        .ok()
+        .and_then(|m| m.body().deserialize::<OwnedValue>().ok())
+        .and_then(|v| bool::try_from(v).ok());
+    if active == Some(true) {
+        let _ = c.call_method(
+            Some(SHELL),
+            "/org/gnome/Shell",
+            PROPS,
+            "Set",
+            &(SHELL, "OverviewActive", Value::from(false)),
+        );
+    }
+}
+
 fn rand_u16() -> u16 {
     use std::hash::{BuildHasher, Hasher};
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
@@ -146,9 +176,12 @@ impl Capturer {
                     conn = connect().ok();
                 }
                 let result = match &conn {
-                    Some(c) => portal_screenshot(c).map(|image| Shot {
-                        image,
-                        windows: Vec::new(),
+                    Some(c) => portal_screenshot(c).map(|image| {
+                        close_overview(c);
+                        Shot {
+                            image,
+                            windows: Vec::new(),
+                        }
                     }),
                     None => Err("Sem conexão com o D-Bus da sessão.".into()),
                 };

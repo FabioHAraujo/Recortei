@@ -27,7 +27,9 @@ use crate::detect::{Detector, WinRect};
 use crate::gallery::{self, Entry};
 use crate::hotkey::{self, Hotkey, Recorded, Status};
 use crate::output::{self, Clipboard};
-use crate::overlay::{make_dim_background, to_xrgb, Exit, KeyInput, Mon, Overlay, R};
+use crate::overlay::{
+    make_dim_background, resample_area, to_xrgb, view_scale, Exit, KeyInput, Mon, Overlay, R,
+};
 use crate::platform;
 use crate::settings::{self, Action, SettingsWindow, Tone};
 use crate::upload;
@@ -662,9 +664,22 @@ impl App {
             Exit::Confirm if self.cfg.auto_upload() => Exit::Upload,
             e => e,
         };
-        let Some(pm) = s.ov.render_output() else {
+        // Monitor com escala menor que a do screenshot (ex.: externo a 100% ao
+        // lado do notebook a 200%): o compositor entregou essa região ampliada.
+        // O recorte volta à resolução real do monitor em vez de sair esticado.
+        let k =
+            s.ov.output_monitor()
+                .and_then(|i| Some((s.wins.get(i)?, s.ov.mons.get(i)?)))
+                .map_or(1.0, |(w, m)| {
+                    view_scale(w.window.inner_size().width, m.img.w)
+                });
+        let Some(mut pm) = s.ov.render_output() else {
             return;
         };
+        if k < 1.0 {
+            let (w, h) = (pm.width() as f32 * k, pm.height() as f32 * k);
+            pm = resample_area(&pm, w.round() as u32, h.round() as u32);
+        }
         if exit == Exit::Upload {
             drop(s); // fecha as janelas
             return self.start_upload(pm);
@@ -767,6 +782,19 @@ impl App {
             }
         }
         let mons = compute_mons(&s.wins, s.ov.base.width(), wayland);
+        if debug() {
+            let size = s.wins[i].window.inner_size();
+            eprintln!(
+                "[recortei] screenshot {}x{} | monitor {i}: janela {}x{} px, escala {}, região {:?}, zoom {}",
+                s.ov.base.width(),
+                s.ov.base.height(),
+                size.width,
+                size.height,
+                s.wins[i].window.scale_factor(),
+                mons[i].img,
+                view_scale(size.width, mons[i].img.w),
+            );
+        }
         s.ov.set_mons(mons);
     }
 }
@@ -1094,8 +1122,7 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::CursorMoved { position, .. } => {
                 if let Some(s) = &mut self.session {
                     let m = s.ov.mons[i];
-                    let k = s.wins[i].window.inner_size().width as f32 / m.img.w.max(1.0);
-                    let k = if k > 0.0 { k } else { 1.0 };
+                    let k = view_scale(s.wins[i].window.inner_size().width, m.img.w);
                     s.ov.pointer_moved(
                         m.img.x + position.x as f32 / k,
                         m.img.y + position.y as f32 / k,

@@ -710,6 +710,12 @@ impl Overlay {
         IntRect::from_ltrb(x0, y0, x1, y1).filter(|r| r.width() > 0 && r.height() > 0)
     }
 
+    /// Monitor onde está a área selecionada (pelo centro dela).
+    pub fn output_monitor(&self) -> Option<usize> {
+        let r = self.sel.rect?;
+        Some(self.monitor_of(r.cx(), r.cy()))
+    }
+
     /// Imagem final (screenshot + anotações) da área selecionada.
     pub fn render_output(&mut self) -> Option<Pixmap> {
         if self.editing.is_some() {
@@ -1156,8 +1162,7 @@ impl Overlay {
         } else {
             frame.fill(tiny_skia::Color::BLACK);
         }
-        let k = frame.width() as f32 / m.img.w.max(1.0);
-        let ts = Transform::from_row(k, 0.0, 0.0, k, -m.img.x * k, -m.img.y * k);
+        let ts = view_transform(frame.width(), m.img);
         let u = m.ui;
         let r = match self.shown() {
             Shown::Nothing => return self.draw_hint(frame, m, ts),
@@ -1678,12 +1683,134 @@ fn blit(dst: &mut Pixmap, src: &Pixmap, x: f32, y: f32, ts: Transform) {
     }
 }
 
+/// Quantos px da janela cabem em um px da imagem.
+///
+/// Diferenças mínimas (arredondamento da escala fracionária do Wayland, que
+/// deixa a janela 1 px maior ou menor que a região do screenshot) viram 1
+/// exato: reamostrar a tela inteira por 0,999 borraria todo o texto.
+pub fn view_scale(win_w: u32, img_w: f32) -> f32 {
+    let k = win_w as f32 / img_w.max(1.0);
+    if k > 0.0 && (k - 1.0).abs() < 0.004 {
+        1.0
+    } else if k > 0.0 {
+        k
+    } else {
+        1.0
+    }
+}
+
+/// Transformação imagem → janela de um monitor (ver [`view_scale`]).
+fn view_transform(win_w: u32, img: R) -> Transform {
+    let k = view_scale(win_w, img.w);
+    if k == 1.0 {
+        // 1:1: deslocamento inteiro, para fundo e cena caírem nos mesmos px
+        Transform::from_translate(-img.x.round(), -img.y.round())
+    } else {
+        Transform::from_row(k, 0.0, 0.0, k, -img.x * k, -img.y * k)
+    }
+}
+
+/// Reduz `src` para `dw`×`dh` pela média ponderada da área de cada px
+/// (sem serrilhado nem o borrão do bilinear em reduções como 0,8 ou 0,5).
+pub fn resample_area(src: &Pixmap, dw: u32, dh: u32) -> Pixmap {
+    let (dw, dh) = (dw.max(1), dh.max(1));
+    let (sw, sh) = (src.width(), src.height());
+    let mut out = Pixmap::new(dw, dh).expect("tamanho válido");
+    if (sw, sh) == (dw, dh) {
+        out.data_mut().copy_from_slice(src.data());
+        return out;
+    }
+    // para cada px de destino: primeiro px de origem e o peso de cada um
+    let spans = |n_src: u32, n_dst: u32| -> Vec<(usize, Vec<f32>)> {
+        let ratio = n_src as f64 / n_dst as f64;
+        (0..n_dst)
+            .map(|i| {
+                let (a, b) = (i as f64 * ratio, (i + 1) as f64 * ratio);
+                let first = (a.floor() as usize).min(n_src as usize - 1);
+                let last = (b.ceil() as usize).clamp(first + 1, n_src as usize);
+                let mut w: Vec<f32> = (first..last)
+                    .map(|s| ((b.min(s as f64 + 1.0) - a.max(s as f64)).max(0.0)) as f32)
+                    .collect();
+                let sum: f32 = w.iter().sum();
+                if sum > 0.0 {
+                    w.iter_mut().for_each(|v| *v /= sum);
+                } else {
+                    w[0] = 1.0;
+                }
+                (first, w)
+            })
+            .collect()
+    };
+    let (xs, ys) = (spans(sw, dw), spans(sh, dh));
+    let data = src.data();
+    let row_len = dw as usize * 4;
+    // linha de origem já reduzida na horizontal
+    let hrow = |y: usize, row: &mut [f32]| {
+        let line = &data[y * sw as usize * 4..(y + 1) * sw as usize * 4];
+        for (x, (first, w)) in xs.iter().enumerate() {
+            let mut acc = [0f32; 4];
+            for (n, &wt) in w.iter().enumerate() {
+                let p = &line[(first + n) * 4..(first + n) * 4 + 4];
+                for c in 0..4 {
+                    acc[c] += p[c] as f32 * wt;
+                }
+            }
+            row[x * 4..x * 4 + 4].copy_from_slice(&acc);
+        }
+    };
+    let mut cache: Option<(usize, Vec<f32>)> = None; // linha partilhada com o destino seguinte
+    let mut tmp = vec![0f32; row_len];
+    let mut acc = vec![0f32; row_len];
+    for (j, (first, w)) in ys.iter().enumerate() {
+        acc.fill(0.0);
+        for (n, &wt) in w.iter().enumerate() {
+            let y = first + n;
+            match &cache {
+                Some((cy, row)) if *cy == y => tmp.copy_from_slice(row),
+                _ => hrow(y, &mut tmp),
+            }
+            for (a, t) in acc.iter_mut().zip(&tmp) {
+                *a += t * wt;
+            }
+            if n + 1 == w.len() {
+                cache = Some((y, tmp.clone()));
+            }
+        }
+        let dst = &mut out.data_mut()[j * row_len..(j + 1) * row_len];
+        for (d, a) in dst.iter_mut().zip(&acc) {
+            *d = (a + 0.5).clamp(0.0, 255.0) as u8;
+        }
+    }
+    out
+}
+
 /// Fundo escurecido (screenshot × 0,55) de um monitor, na resolução da janela.
 pub fn make_dim_background(base: &Pixmap, img: R, w: u32, h: u32) -> Pixmap {
-    let mut pm = Pixmap::new(w.max(1), h.max(1)).expect("tamanho válido");
-    let k = w as f32 / img.w.max(1.0);
-    let ts = Transform::from_row(k, 0.0, 0.0, k, -img.x * k, -img.y * k);
-    blit(&mut pm, base, 0.0, 0.0, ts);
+    let (w, h) = (w.max(1), h.max(1));
+    let k = view_scale(w, img.w);
+    let mut pm = if k < 1.0 {
+        // monitor com escala menor que a do screenshot: redução de qualidade
+        let (rw, rh) = (
+            (img.w.round() as u32).max(1),
+            ((h as f32 / k).round() as u32).max(1),
+        );
+        let mut region = Pixmap::new(rw, rh).expect("tamanho válido");
+        copy_region(
+            base,
+            img.x.round() as i32,
+            img.y.round() as i32,
+            &mut region,
+            0,
+            0,
+            rw,
+            rh,
+        );
+        resample_area(&region, w, h)
+    } else {
+        let mut pm = Pixmap::new(w, h).expect("tamanho válido");
+        blit(&mut pm, base, 0.0, 0.0, view_transform(w, img));
+        pm
+    };
     for px in pm.data_mut().as_chunks_mut::<4>().0 {
         px[0] = ((px[0] as u32 * 141) >> 8) as u8;
         px[1] = ((px[1] as u32 * 141) >> 8) as u8;
@@ -2071,6 +2198,47 @@ mod tests {
         assert_eq!(a.red(), 19); // média de 16..24 = 19,5 → 19
         let c = out.pixel(24, 16).unwrap();
         assert_ne!(a.red(), c.red());
+    }
+
+    #[test]
+    fn near_unit_view_scale_snaps_to_exact() {
+        // escala fracionária: janela de 2559 px para uma região de 2560 px
+        assert_eq!(view_scale(2559, 2560.0), 1.0);
+        assert_eq!(view_scale(1920, 1920.0), 1.0);
+        assert_eq!(view_scale(1920, 2400.0), 0.8);
+        assert_eq!(view_scale(1920, 3840.0), 0.5);
+        // a 1:1 o fundo é cópia exata do screenshot (só escurecido)
+        let o = overlay(400, 300);
+        let dim = make_dim_background(&o.base, R::new(0.0, 0.0, 400.0, 300.0), 399, 300);
+        let (b, d) = (o.base.pixel(123, 45).unwrap(), dim.pixel(123, 45).unwrap());
+        assert_eq!(d.red(), ((b.red() as u32 * 141) >> 8) as u8);
+        assert_eq!(d.green(), ((b.green() as u32 * 141) >> 8) as u8);
+    }
+
+    #[test]
+    fn resample_area_averages_pixels() {
+        // xadrez de 1 px preto/branco reduzido à metade vira cinza uniforme
+        let mut src = Pixmap::new(8, 8).unwrap();
+        for (i, px) in src.data_mut().as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let v = if (i % 8 + i / 8) % 2 == 0 { 255 } else { 0 };
+            px.copy_from_slice(&[v, v, v, 255]);
+        }
+        let half = resample_area(&src, 4, 4);
+        for px in half.pixels() {
+            assert!((127..=128).contains(&px.red()), "{}", px.red());
+            assert_eq!(px.alpha(), 255);
+        }
+        // redução não inteira mantém cor chapada e o tamanho pedido
+        let mut flat = Pixmap::new(10, 10).unwrap();
+        flat.fill(tiny_skia::Color::from_rgba8(10, 200, 30, 255));
+        let out = resample_area(&flat, 8, 7);
+        assert_eq!((out.width(), out.height()), (8, 7));
+        assert!(out
+            .pixels()
+            .iter()
+            .all(|p| (p.red(), p.green(), p.blue()) == (10, 200, 30)));
+        // mesmo tamanho: cópia
+        assert_eq!(resample_area(&src, 8, 8).data(), src.data());
     }
 
     #[test]

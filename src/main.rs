@@ -65,8 +65,16 @@ fn main() {
     // Filho do pkexec no "Atualizar para x.y.z": instala o pacote como root
     // (o pedido de senha foi o diálogo do polkit) e reabre o app como o usuário.
     #[cfg(target_os = "linux")]
-    if let Some(file) = args.iter().position(|a| a == "--apply-update").and_then(|i| args.get(i + 1)) {
-        let pkg = if file.ends_with(".rpm") { update::Pkg::Rpm } else { update::Pkg::Deb };
+    if let Some(file) = args
+        .iter()
+        .position(|a| a == "--apply-update")
+        .and_then(|i| args.get(i + 1))
+    {
+        let pkg = if file.ends_with(".rpm") {
+            update::Pkg::Rpm
+        } else {
+            update::Pkg::Deb
+        };
         if let Err(e) = update::apply_package(std::path::Path::new(file), pkg) {
             eprintln!("Recortei: {e}");
             std::process::exit(1);
