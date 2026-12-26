@@ -2259,6 +2259,8 @@ dependencies = [
  "ureq",
  "windows-sys 0.61.2",
  "winit",
+ "wl-clipboard-rs",
+ "x11rb",
  "zbus 5.19.0",
 ]
 

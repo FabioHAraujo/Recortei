@@ -274,6 +274,7 @@ Onde está cada parte:
 | `src/overlay.rs` | Seleção, ferramentas, barra e atalhos |
 | `src/draw.rs`, `src/text.rs` | Desenho das anotações e do texto |
 | `src/output.rs` | Área de transferência, PNG e notificações |
+| `src/x11clip.rs` | Linux: cópia do link pelo X11/XWayland (GNOME) |
 | `src/upload.rs` | Envio para o vkdl.link e exclusão |
 | `src/detect.rs` | Destaque sob o mouse: bordas do screenshot e janelas do sistema |
 | `src/gallery.rs` | Galeria: recortes salvos, envios registrados e miniaturas |

@@ -34,6 +34,9 @@ pub fn save_png(pm: &Pixmap) -> Result<PathBuf, String> {
 #[derive(Default)]
 pub struct Clipboard {
     inner: Option<arboard::Clipboard>,
+    /// Dono do texto quando o compositor não tem data-control (GNOME, X11).
+    #[cfg(target_os = "linux")]
+    x11_text: Option<crate::x11clip::TextOwner>,
 }
 
 impl Clipboard {
@@ -65,6 +68,16 @@ impl Clipboard {
 
     /// Copia texto (o link do envio para a nuvem).
     pub fn set_text(&mut self, text: &str) -> Result<(), String> {
+        #[cfg(target_os = "linux")]
+        if !wayland_data_control() {
+            match self.set_text_x11(text) {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    self.x11_text = None;
+                    eprintln!("Erro copiando pelo X11: {e}");
+                }
+            }
+        }
         let first = (|| -> Result<(), arboard::Error> {
             if self.inner.is_none() {
                 self.inner = Some(arboard::Clipboard::new()?);
@@ -88,6 +101,22 @@ impl Clipboard {
             }
         }
     }
+
+    #[cfg(target_os = "linux")]
+    fn set_text_x11(&mut self, text: &str) -> Result<(), Box<dyn std::error::Error>> {
+        if self.x11_text.is_none() {
+            self.x11_text = Some(crate::x11clip::TextOwner::new()?);
+        }
+        self.x11_text.as_ref().expect("criado acima").set(text)
+    }
+}
+
+/// O compositor deixa copiar direto pelo Wayland (KDE, Sway, Hyprland…)? É a
+/// mesma verificação do arboard, que sem isso usa o X11.
+#[cfg(target_os = "linux")]
+fn wayland_data_control() -> bool {
+    std::env::var_os("WAYLAND_DISPLAY").is_some()
+        && wl_clipboard_rs::utils::is_primary_selection_supported().is_ok()
 }
 
 /// Se o arboard falhar, tenta `wl-copy` (Wayland) ou `xclip` (X11).

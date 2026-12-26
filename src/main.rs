@@ -26,6 +26,8 @@ mod setup;
 mod text;
 mod update;
 mod upload;
+#[cfg(target_os = "linux")]
+mod x11clip;
 
 const HELP: &str = "Recortei — captura de área de tela com anotações
 
