@@ -3,7 +3,7 @@
 export const repo = "https://github.com/FabioHAraujo/Recortei";
 export const releases = `${repo}/releases`;
 export const license = `${repo}/blob/main/LICENSE`;
-export const version = "0.2.0";
+export const version = "0.3.0";
 // Arquivos anexados à release pelo workflow de release. Os nomes sem versão sempre apontam para a
 // última release; o pacote do Arch leva a versão no nome, então o link aponta para a tag.
 const latest = `${releases}/latest/download`;
@@ -70,7 +70,7 @@ export const messages = {
 		menuTitle: "Navegação",
 		github: "GitHub",
 		introduction: "Apresentação",
-		eyebrow: "Open source · GPL-3.0 · v0.2.0",
+		eyebrow: "Open source · GPL-3.0 · v0.3.0",
 		headline: "Aperte PrintScreen. Recorte, anote e",
 		headlineWord: "compartilhe.",
 		leadBefore: "Sem",
@@ -144,6 +144,7 @@ export const messages = {
 			{ keys: [["Enter"]], label: "Copia a imagem e salva em Imagens/Recortei (com envio automático: envia e copia o link)" },
 			{ keys: [["Ctrl", "C"]], label: "Copia a imagem e salva, sempre" },
 			{ keys: [["Ctrl", "U"]], label: "Envia para o vkdl.link e copia o link" },
+			{ keys: [["Ctrl", "R"], ["Ctrl", "G"]], label: "Grava a área em vídeo (R) ou GIF (G); pare com PrintScreen" },
 			{ keys: [["1"], ["7"]], label: "Troca a cor (1 a 7)", range: true },
 			{ keys: [["+"], ["−"]], label: "Espessura (ou a roda do mouse)" },
 			{ keys: [["Ctrl", "Z"]], label: "Desfazer" },
@@ -204,7 +205,7 @@ export const messages = {
 		menuTitle: "Navigation",
 		github: "GitHub",
 		introduction: "Introduction",
-		eyebrow: "Open source · GPL-3.0 · v0.2.0",
+		eyebrow: "Open source · GPL-3.0 · v0.3.0",
 		headline: "Press PrintScreen. Crop, annotate and",
 		headlineWord: "share.",
 		leadBefore: "No",
@@ -278,6 +279,7 @@ export const messages = {
 			{ keys: [["Enter"]], label: "Copies the image and saves it to Pictures/Recortei (with auto-upload: uploads and copies the link)" },
 			{ keys: [["Ctrl", "C"]], label: "Always copies the image and saves it" },
 			{ keys: [["Ctrl", "U"]], label: "Uploads to vkdl.link and copies the link" },
+			{ keys: [["Ctrl", "R"], ["Ctrl", "G"]], label: "Records the area as video (R) or GIF (G); PrintScreen again to stop" },
 			{ keys: [["1"], ["7"]], label: "Switches color (1 to 7)", range: true },
 			{ keys: [["+"], ["−"]], label: "Stroke width (or the mouse wheel)" },
 			{ keys: [["Ctrl", "Z"]], label: "Undo" },
