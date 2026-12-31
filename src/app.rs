@@ -79,6 +79,7 @@ pub enum UserEvent {
     /// Versão nova que esta instalação não aplica sozinha.
     UpdateAvailable(String),
     /// Resultado do pedido de senha e da instalação do pacote (erro, se houve).
+    #[cfg_attr(windows, allow(dead_code))]
     UpdateInstall(Result<(), String>),
     /// Menu da bandeja "Reiniciar para atualizar" / "Atualizar para x.y.z".
     Restart,
@@ -1066,8 +1067,10 @@ impl ApplicationHandler<UserEvent> for App {
                         Ok(()) => el.exit(),
                         Err(e) => output::notify("Falha ao reiniciar o Recortei", &e),
                     }
-                } else if let Some((_, file)) = &self.update_pkg {
-                    #[cfg(target_os = "linux")]
+                }
+                // pacotes .deb/.rpm só existem no Linux
+                #[cfg(target_os = "linux")]
+                if let (None, Some((_, file))) = (&self.update_exe, &self.update_pkg) {
                     if !self.installing {
                         self.installing = true;
                         let p = self.proxy.clone();

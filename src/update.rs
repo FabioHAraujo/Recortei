@@ -68,6 +68,7 @@ struct Asset {
 
 /// Gerenciador de pacotes que instalou o Recortei em `/usr` ou `/opt`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(windows, allow(dead_code))]
 pub enum Pkg {
     Deb,
     Rpm,
@@ -96,6 +97,7 @@ enum Mode {
     /// Troca o executável que está neste caminho.
     Replace(PathBuf),
     /// Instala o pacote novo com o gerenciador, via polkit (pede senha).
+    #[cfg_attr(windows, allow(dead_code))]
     Package(Pkg),
     /// Só avisa (pacote sem suporte ou pasta sem escrita).
     Notify,
