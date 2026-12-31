@@ -18,6 +18,7 @@ use winit::window::CursorIcon;
 use crate::config::Config;
 use crate::detect::{self, Detector, WinRect};
 use crate::draw::{self, Line, Pb, Rgb};
+use crate::record::Format;
 use crate::text::{self, Weight};
 
 pub const HANDLE: f32 = 8.0; // tamanho da zona de redimensionamento (px lógicos)
@@ -345,6 +346,7 @@ pub enum Item {
     Width,
     Undo,
     Redo,
+    Record(Format),
     Upload,
     Ok,
     Close,
@@ -365,6 +367,9 @@ fn toolbar_slots() -> Vec<Slot> {
     v.extend([
         Slot::It(Item::Undo),
         Slot::It(Item::Redo),
+        Slot::Sep,
+        Slot::It(Item::Record(Format::Video)),
+        Slot::It(Item::Record(Format::Gif)),
         Slot::Sep,
         Slot::It(Item::Upload),
         Slot::It(Item::Ok),
@@ -401,6 +406,8 @@ pub enum Exit {
     Copy,
     /// Confirma e envia para a nuvem (vkdl.link).
     Upload,
+    /// Fecha a sobreposição e grava a área.
+    Record(Format),
     Cancel,
 }
 
@@ -439,6 +446,8 @@ pub struct Overlay {
     scene_valid: bool,
     /// A ação padrão envia para a nuvem (Configurações → envio automático).
     pub auto_upload: bool,
+    /// Atalho de captura, que também para a gravação (para a dica).
+    hotkey: String,
     /// Janelas do sistema (só no Windows), da de cima para a de baixo.
     windows: Vec<WinRect>,
     /// Bordas do screenshot, calculadas numa thread depois de abrir.
@@ -485,6 +494,7 @@ impl Overlay {
             scene: None,
             scene_valid: false,
             auto_upload: cfg.auto_upload(),
+            hotkey: cfg.hotkey().label(),
             windows: Vec::new(),
             detector: None,
             hover_levels: Vec::new(),
@@ -683,6 +693,11 @@ impl Overlay {
         self.finish_with(Exit::Upload);
     }
 
+    /// Grava a área. As anotações são da imagem parada e não entram.
+    pub fn record(&mut self, format: Format) {
+        self.finish_with(Exit::Record(format));
+    }
+
     fn finish_with(&mut self, exit: Exit) {
         if self.editing.is_some() {
             self.commit_text();
@@ -697,7 +712,7 @@ impl Overlay {
     }
 
     /// Seleção recortada aos limites do screenshot, em px inteiros.
-    fn output_rect(&self) -> Option<IntRect> {
+    pub fn output_rect(&self) -> Option<IntRect> {
         self.clip(self.sel.rect?)
     }
 
@@ -1025,6 +1040,16 @@ impl Overlay {
             Item::Width => format!("Espessura: {}  (roda do mouse ou + / −)", self.width),
             Item::Undo => "Desfazer (Ctrl+Z)".into(),
             Item::Redo => "Refazer (Ctrl+Y)".into(),
+            Item::Record(f) => {
+                let (what, key) = match f {
+                    Format::Video => ("vídeo", 'R'),
+                    Format::Gif => ("GIF", 'G'),
+                };
+                format!(
+                    "Gravar {what} da área (Ctrl+{key}) · {} para parar",
+                    self.hotkey
+                )
+            }
             Item::Upload => "Enviar para vkdl.link e copiar o link (Ctrl+U)".into(),
             Item::Ok if self.auto_upload => {
                 "Enviar para vkdl.link e copiar o link (Enter / duplo clique)".into()
@@ -1107,6 +1132,8 @@ impl Overlay {
                 }
                 Item::Undo => draw::icon(pm, "undo", cx, cy, u, color, ts),
                 Item::Redo => draw::icon(pm, "redo", cx, cy, u, color, ts),
+                Item::Record(Format::Video) => draw::icon(pm, "video", cx, cy, u, color, ts),
+                Item::Record(Format::Gif) => draw::icon(pm, "gif", cx, cy, u, color, ts),
                 Item::Upload => draw::icon(pm, "upload", cx, cy, u, color, ts),
                 Item::Ok => draw::icon(pm, "ok", cx, cy, u, color, ts),
                 Item::Close => draw::icon(pm, "close", cx, cy, u, color, ts),
@@ -1522,6 +1549,7 @@ impl Overlay {
             }
             Item::Undo => self.undo(),
             Item::Redo => self.redo(),
+            Item::Record(f) => return self.record(f),
             Item::Upload => return self.upload(),
             Item::Ok => return self.confirm(),
             Item::Close => return self.close(),
@@ -1585,6 +1613,10 @@ impl Overlay {
             self.copy();
         } else if ctrl && k.ch == Some('u') {
             self.upload();
+        } else if ctrl && k.ch == Some('r') {
+            self.record(Format::Video);
+        } else if ctrl && k.ch == Some('g') {
+            self.record(Format::Gif);
         } else if ctrl && k.ch == Some('z') {
             if shift {
                 self.redo()
@@ -1902,6 +1934,20 @@ mod tests {
         drag(&mut o, (100.0, 200.0), (50.0, 200.0)); // borda W
         assert_eq!(o.sel.rect, Some(R::new(50.0, 100.0, 350.0, 250.0)));
         assert!(o.anns.is_empty(), "redimensionar não deve desenhar");
+    }
+
+    #[test]
+    fn record_needs_a_selection() {
+        let mut o = overlay(800, 600);
+        o.mods = ModifiersState::CONTROL;
+        key_char(&mut o, 'g');
+        assert_eq!(o.exit, None);
+        drag(&mut o, (100.0, 100.0), (300.0, 300.0));
+        key_char(&mut o, 'g');
+        assert_eq!(o.exit.take(), Some(Exit::Record(Format::Gif)));
+        key_char(&mut o, 'r');
+        assert_eq!(o.exit.take(), Some(Exit::Record(Format::Video)));
+        assert_eq!(o.tool, Tool::Rect, "Ctrl+R não troca a ferramenta");
     }
 
     #[test]

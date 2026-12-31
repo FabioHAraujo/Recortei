@@ -360,6 +360,34 @@ pub fn icon(pm: &mut Pixmap, kind: &str, cx: f32, cy: f32, u: f32, color: Rgb, t
                 ts,
             );
         }
+        "video" => {
+            // câmera de vídeo
+            stroke(
+                pm,
+                rounded_rect(-9.0, -5.5, 12.0, 11.0, 2.0),
+                fg,
+                1.0,
+                &ln,
+                ts,
+            );
+            let mut p = Pb::new();
+            p.move_to(4.5, 0.0)
+                .line_to(9.0, -4.0)
+                .line_to(9.0, 4.0)
+                .close();
+            fill(pm, p.finish(), fg, 1.0, ts);
+        }
+        "gif" => {
+            stroke(
+                pm,
+                rounded_rect(-10.0, -7.0, 20.0, 14.0, 3.0),
+                fg,
+                1.0,
+                &Line::round(1.5),
+                ts,
+            );
+            text_centered(pm, Weight::Bold, 8.5, "GIF", 0.0, 0.0, fg, ts);
+        }
         "close" => {
             let mut p = Pb::new();
             p.move_to(-6.0, -6.0)

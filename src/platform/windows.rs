@@ -420,7 +420,7 @@ impl Tray {
         use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
         let menu = Menu::new();
-        let capture = MenuItem::with_id("capture", super::capture_item(hotkey), true, None);
+        let capture = MenuItem::with_id("capture", super::capture_item(hotkey, false), true, None);
         let folder = MenuItem::with_id("folder", "Abrir pasta de recortes", true, None);
         let settings = MenuItem::with_id("settings", "Configurações…", true, None);
         let quit = MenuItem::with_id("quit", "Sair", true, None);
@@ -494,9 +494,14 @@ impl Tray {
         }
     }
 
+    /// Troca o item de captura por "Parar gravação" (e volta).
+    pub fn set_recording(&self, on: bool, hotkey: &str) {
+        self.capture.set_text(super::capture_item(hotkey, on));
+    }
+
     /// Atualiza os textos quando o atalho muda.
     pub fn set_hotkey(&self, hotkey: &str) {
-        self.capture.set_text(super::capture_item(hotkey));
+        self.capture.set_text(super::capture_item(hotkey, false));
         let _ = self
             .icon
             .set_tooltip(Some(format!("Recortei — {}", super::tooltip(hotkey))));

@@ -4,7 +4,7 @@
 
 # Recortei
 
-**Aperte uma tecla, recorte a tela, anote e compartilhe.**<br>
+**Aperte uma tecla, recorte ou grave a tela, anote e compartilhe.**<br>
 Captura de área com anotações, inspirada no ShareX: leve, nativa e open source.
 
 [![CI](https://github.com/FabioHAraujo/Recortei/actions/workflows/ci.yml/badge.svg)](https://github.com/FabioHAraujo/Recortei/actions/workflows/ci.yml)
@@ -16,6 +16,8 @@ Captura de área com anotações, inspirada no ShareX: leve, nativa e open sourc
 
 <img src="assets/readme/recortei-hero.png" alt="Ilustração do Recortei: uma área da tela selecionada, com seta, retângulo, marca-texto, área pixelizada e marcadores numerados, e a barra de ferramentas logo abaixo" width="720">
 
+<img src="assets/readme/gravacao.gif" alt="Animação: uma área com um gráfico é selecionada, o botão GIF é clicado, a moldura vermelha e a barrinha com o tempo aparecem, e a gravação é parada" width="720">
+
 </div>
 
 ## Por que o Recortei
@@ -24,6 +26,7 @@ Captura de área com anotações, inspirada no ShareX: leve, nativa e open sourc
 - **Uma tecla e pronto.** **PrintScreen** abre a captura de qualquer lugar, no Windows e no Linux. Prefere outra? Troque em **Configurações**, no ícone da bandeja.
 - **Nove ferramentas de anotação**: caneta, linha, seta, retângulo, elipse, texto, marca-texto, pixelizar e numeração, cada uma com a sua tecla.
 - **Copia e salva de uma vez.** Enter coloca a imagem na área de transferência e grava um PNG em `Imagens/Recortei`.
+- **Grava em vídeo ou GIF.** Selecione a área e aperte Ctrl+R (vídeo) ou Ctrl+G (GIF); o arquivo já sai copiado, pronto para colar na conversa.
 - **Link em um atalho.** Ctrl+U envia o recorte para o [vkdl.link](https://vkdl.link) e já copia o link. Se preferir, ligue o **envio automático** e todo recorte vira link.
 - **Galeria** nas Configurações: clique copia o link, o botão do meio envia e o botão direito exclui do vkdl.link, do disco ou dos dois.
 - **Vários monitores**, com uma janela de seleção por tela e suporte a telas HiDPI.
@@ -140,6 +143,18 @@ A partir da 0.1.1, o Recortei se atualiza sozinho, sem passar pelo instalador. P
 
 Os arquivos são salvos como `Recorte_AAAA-MM-DD_HH-MM-SS.png` na pasta de imagens do sistema (por exemplo, `~/Imagens/Recortei` no Linux e `C:\Users\<você>\Pictures\Recortei` no Windows).
 
+### Gravar vídeo ou GIF
+
+1. Selecione a área como num recorte e clique na câmera (**Ctrl+R**, vídeo) ou em **GIF** (**Ctrl+G**) na barra. A área precisa ter pelo menos 64×64 pixels.
+2. Para parar, aperte o **atalho de captura** de novo ou use **Parar gravação** no ícone da bandeja. No Windows, uma moldura vermelha marca a área, e a barrinha ao lado mostra o tempo e tem os botões de parar e de descartar; a barrinha não aparece na gravação.
+3. O arquivo vai para `Imagens/Recortei` e para a área de transferência.
+
+- **Vídeo:** 30 quadros por segundo, sem áudio. MP4 (H.264) no Windows; no Linux, MP4 se o GStreamer tiver um codificador H.264, senão WebM.
+- **GIF:** 12 quadros por segundo, até 60 segundos, reduzido para no máximo 1280 pixels no lado maior.
+- As anotações são da imagem parada e não entram na gravação. A Galeria e o envio para o vkdl.link continuam só com imagens PNG.
+- **Linux:** na primeira vez, o sistema pergunta qual tela compartilhar; escolha a da área selecionada. É preciso ter o GStreamer com o plugin do PipeWire (no Debian/Ubuntu: `gstreamer1.0-tools`, `gstreamer1.0-plugins-base`, `gstreamer1.0-plugins-good` e `gstreamer1.0-pipewire`; para MP4, também `gstreamer1.0-plugins-bad` e `gstreamer1.0-plugins-ugly`).
+- **Windows N:** o vídeo precisa do Media Feature Pack (Recursos opcionais do Windows). O GIF funciona sem ele.
+
 ### Trocar o atalho
 
 Abra **Configurações…** no ícone da bandeja (ou rode `recortei --settings`). A aba **Geral** mostra o atalho atual e sugestões prontas: **PrintScreen**, **Insert**, **Ctrl+Shift+S**, **Alt+PrintScreen**, **Ctrl+PrintScreen** e **Pause**. Para outra combinação, clique em **Gravar outra combinação** e aperte as teclas (Esc cancela).
@@ -172,6 +187,8 @@ Abra **Configurações…** no ícone da bandeja (ou rode `recortei --settings`)
 | <kbd>Enter</kbd> | Copia a imagem e salva em `Imagens/Recortei` (com envio automático: envia e copia o link) |
 | <kbd>Ctrl</kbd>+<kbd>C</kbd> | Copia a imagem e salva, sempre |
 | <kbd>Ctrl</kbd>+<kbd>U</kbd> | Envia para o vkdl.link e copia o link |
+| <kbd>Ctrl</kbd>+<kbd>R</kbd> | Grava a área em vídeo (o atalho de captura para) |
+| <kbd>Ctrl</kbd>+<kbd>G</kbd> | Grava a área em GIF (o atalho de captura para) |
 | <kbd>1</kbd> a <kbd>7</kbd> | Troca a cor |
 | Roda do mouse ou <kbd>+</kbd> / <kbd>−</kbd> | Espessura (antes de selecionar, a roda troca o destaque: maior/menor) |
 | Clique sem arrastar (antes de selecionar) | Seleciona o destaque sob o mouse |
@@ -215,6 +232,7 @@ As preferências ficam em `config.json`:
 | `auto_upload` | `false` | Envio automático: a ação padrão da captura (Enter, duplo clique, ✓, atalho) envia para o vkdl.link. Ligue em **Configurações → Geral → Enviar sempre para o vkdl.link** |
 | `hotkey` | `PrintScreen` | Atalho de captura, como `Insert`, `Ctrl+Shift+S` ou `Alt+PrintScreen`. Troque pela janela de Configurações, que aplica na hora (no GNOME, o atalho do sistema prevalece e é adotado ao abrir) |
 | `linux_setup_done` | (automático) | Linux: indica que a configuração da primeira execução já foi feita |
+| `screencast_token` | (automático) | Linux: permissão do portal que repete a tela escolhida na última gravação |
 | `gnome_saved_bindings` | (automático) | Linux: listas originais dos atalhos de captura do GNOME, para devolver depois |
 
 Exemplo:
@@ -258,6 +276,7 @@ O Recortei é escrito em Rust. A sobreposição de seleção (uma janela por mon
 | | Windows | Linux |
 |---|---|---|
 | Captura | GDI (`BitBlt`), todos os monitores de uma vez | xdg-desktop-portal (Wayland e X11) |
+| Gravação | GDI + Media Foundation (MP4) | portal ScreenCast + GStreamer (`gst-launch-1.0`) |
 | Atalho de captura | global com `RegisterHotKey` (padrão **PrintScreen**), registrado de novo na hora quando muda | atalho do ambiente → `recortei --capture` (no GNOME, criado e atualizado pelo Recortei via `gsettings`) |
 | Bandeja | `tray-icon` | StatusNotifierItem (`ksni`) |
 | Notificações | notificações do Windows | D-Bus (`org.freedesktop.Notifications`) |
@@ -275,6 +294,7 @@ Onde está cada parte:
 | `src/draw.rs`, `src/text.rs` | Desenho das anotações e do texto |
 | `src/output.rs` | Área de transferência, PNG e notificações |
 | `src/x11clip.rs` | Linux: cópia do link pelo X11/XWayland (GNOME) |
+| `src/record/` | Gravação em vídeo e GIF: captura, codificação e a barrinha do Windows |
 | `src/upload.rs` | Envio para o vkdl.link e exclusão |
 | `src/detect.rs` | Destaque sob o mouse: bordas do screenshot e janelas do sistema |
 | `src/gallery.rs` | Galeria: recortes salvos, envios registrados e miniaturas |

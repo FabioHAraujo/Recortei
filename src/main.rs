@@ -21,6 +21,7 @@ mod hotkey;
 mod output;
 mod overlay;
 mod platform;
+mod record;
 mod settings;
 mod setup;
 mod text;

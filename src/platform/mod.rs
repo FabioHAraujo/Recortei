@@ -14,9 +14,13 @@ pub use self::linux::*;
 #[cfg(not(any(windows, target_os = "linux")))]
 compile_error!("O Recortei suporta Windows e Linux.");
 
-/// Item "Capturar" do menu da bandeja (igual nos dois sistemas).
-fn capture_item(hotkey: &str) -> String {
-    format!("Capturar área ({hotkey})")
+/// Item "Capturar" (ou "Parar gravação") do menu da bandeja (igual nos dois sistemas).
+fn capture_item(hotkey: &str, recording: bool) -> String {
+    if recording {
+        format!("Parar gravação ({hotkey})")
+    } else {
+        format!("Capturar área ({hotkey})")
+    }
 }
 
 /// Dica do ícone da bandeja.
