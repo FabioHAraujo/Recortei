@@ -4,7 +4,7 @@
 
 # Recortei
 
-**Aperte uma tecla, recorte a tela, anote e compartilhe.**<br>
+**Aperte uma tecla, recorte ou grave a tela, anote e compartilhe.**<br>
 Captura de área com anotações, inspirada no ShareX: leve, nativa e open source.
 
 [![CI](https://github.com/FabioHAraujo/Recortei/actions/workflows/ci.yml/badge.svg)](https://github.com/FabioHAraujo/Recortei/actions/workflows/ci.yml)
@@ -15,6 +15,8 @@ Captura de área com anotações, inspirada no ShareX: leve, nativa e open sourc
 [**Download**](#download) · [Uso](#uso) · [Atalhos](#atalhos) · [Configuração](#configuração) · [Compilar](#compilar-a-partir-do-código)
 
 <img src="assets/readme/recortei-hero.png" alt="Ilustração do Recortei: uma área da tela selecionada, com seta, retângulo, marca-texto, área pixelizada e marcadores numerados, e a barra de ferramentas logo abaixo" width="720">
+
+<img src="assets/readme/gravacao.gif" alt="Animação: uma área com um gráfico é selecionada, o botão GIF é clicado, a moldura vermelha e a barrinha com o tempo aparecem, e a gravação é parada" width="720">
 
 </div>
 
