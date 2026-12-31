@@ -67,6 +67,10 @@ overrides:
       - libxkbcommon-x11-0
       - libglib2.0-bin
       - xdg-utils
+      # gravação de vídeo e GIF
+      - gstreamer1.0-tools
+      - gstreamer1.0-plugins-good
+      - gstreamer1.0-pipewire
     suggests:
       - wl-clipboard
       - xclip
@@ -84,6 +88,8 @@ overrides:
       - libxkbcommon-x11.so.0()(64bit)
       - /usr/bin/gsettings
       - xdg-utils
+      # gravação de vídeo e GIF
+      - /usr/bin/gst-launch-1.0
     suggests:
       - wl-clipboard
       - xclip

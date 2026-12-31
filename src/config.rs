@@ -139,6 +139,21 @@ impl Config {
         self.persist(&["linux_setup_done"]);
     }
 
+    /// Token do portal que repete a tela escolhida na última gravação.
+    #[cfg(target_os = "linux")]
+    pub fn screencast_token(&self) -> Option<String> {
+        self.str_value("screencast_token")
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn set_screencast_token(&mut self, token: Option<String>) {
+        match token {
+            Some(t) => self.map.insert("screencast_token".into(), Value::from(t)),
+            None => self.map.remove("screencast_token"),
+        };
+        self.persist(&["screencast_token"]);
+    }
+
     /// Atalho de captura; PrintScreen se ausente ou inválido.
     pub fn hotkey(&self) -> Hotkey {
         Hotkey::from_config(self.map.get("hotkey").and_then(Value::as_str))

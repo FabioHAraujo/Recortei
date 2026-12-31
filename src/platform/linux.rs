@@ -22,11 +22,11 @@ use crate::draw;
 use crate::gnome;
 use crate::hotkey::{Hotkey, Status};
 
-const PORTAL_DEST: &str = "org.freedesktop.portal.Desktop";
-const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
+pub const PORTAL_DEST: &str = "org.freedesktop.portal.Desktop";
+pub const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
 
 // ---------------------------------------------------------------- captura via portal
-fn connect() -> zbus::Result<Connection> {
+pub fn connect() -> zbus::Result<Connection> {
     let c = Connection::session()?;
     // Apps fora de sandbox se identificam ao portal (xdg-desktop-portal ≥ 1.19);
     // assim a permissão "screenshot" gravada pelo install.sh vale para nós.
@@ -69,8 +69,20 @@ fn uri_to_path(uri: &str) -> Option<PathBuf> {
     ))))
 }
 
-/// Tira um print da tela inteira via `org.freedesktop.portal.Screenshot`.
-fn portal_screenshot(c: &Connection) -> Result<Pixmap, String> {
+/// Opções de um pedido ao portal.
+pub type PortalOpts = HashMap<&'static str, Value<'static>>;
+
+/// Faz um pedido ao portal e espera a resposta (código, resultados); o código
+/// 0 é sucesso. `body` monta os argumentos com as opções já iniciadas.
+pub fn portal_request<B>(
+    c: &Connection,
+    iface: &str,
+    method: &str,
+    body: impl FnOnce(PortalOpts) -> B,
+) -> Result<(u32, HashMap<String, OwnedValue>), String>
+where
+    B: serde::Serialize + zbus::zvariant::DynamicType,
+{
     let token = format!(
         "recortei{}",
         std::process::id() as u64 * 1000 + rand_u16() as u64
@@ -92,21 +104,30 @@ fn portal_screenshot(c: &Connection) -> Result<Pixmap, String> {
         .receive_signal("Response")
         .map_err(|e| e.to_string())?;
 
-    let mut opts: HashMap<&str, Value> = HashMap::new();
-    opts.insert("handle_token", Value::from(token.as_str()));
-    opts.insert("interactive", Value::from(false));
+    let opts = PortalOpts::from([("handle_token", Value::from(token))]);
     c.call_method(
         Some(PORTAL_DEST),
         PORTAL_PATH,
-        Some("org.freedesktop.portal.Screenshot"),
-        "Screenshot",
-        &("", opts),
+        Some(iface),
+        method,
+        &body(opts),
     )
-    .map_err(|e| format!("O portal de screenshot falhou: {e}"))?;
-
+    .map_err(|e| format!("O portal falhou ({method}): {e}"))?;
     let msg = responses.next().ok_or("o portal não respondeu")?;
-    let (code, results): (u32, HashMap<String, OwnedValue>) =
-        msg.body().deserialize().map_err(|e| e.to_string())?;
+    msg.body().deserialize().map_err(|e| e.to_string())
+}
+
+/// Tira um print da tela inteira via `org.freedesktop.portal.Screenshot`.
+fn portal_screenshot(c: &Connection) -> Result<Pixmap, String> {
+    let (code, results) = portal_request(
+        c,
+        "org.freedesktop.portal.Screenshot",
+        "Screenshot",
+        |mut opts| {
+            opts.insert("interactive", Value::from(false));
+            ("", opts)
+        },
+    )?;
     if code != 0 {
         return Err("O portal de screenshot não retornou imagem (permissão negada?).".into());
     }
@@ -326,6 +347,8 @@ struct SniTray {
     hotkey: String,
     /// "Reiniciar para atualizar (x.y.z)", quando há versão nova.
     update: Option<String>,
+    /// Gravando: o item de captura vira "Parar gravação".
+    recording: bool,
 }
 
 impl SniTray {
@@ -386,7 +409,7 @@ impl ksni::Tray for SniTray {
             menu.push(MenuItem::Separator);
         }
         menu.extend([
-            item(&super::capture_item(&self.hotkey), || {
+            item(&super::capture_item(&self.hotkey, self.recording), || {
                 UserEvent::CaptureDelayed
             }),
             item("Abrir pasta de recortes", || UserEvent::OpenFolder),
@@ -409,6 +432,7 @@ impl Tray {
             proxy,
             hotkey: hotkey.into(),
             update: None,
+            recording: false,
         };
         let handle = tray.spawn().map_err(|e| e.to_string())?;
         Ok(Tray { handle })
@@ -417,6 +441,11 @@ impl Tray {
     /// Atualiza os textos quando o atalho muda.
     pub fn set_hotkey(&self, hotkey: &str) {
         self.handle.update(|t| t.hotkey = hotkey.into());
+    }
+
+    /// Troca o item de captura por "Parar gravação" (e volta).
+    pub fn set_recording(&self, on: bool, _hotkey: &str) {
+        self.handle.update(|t| t.recording = on);
     }
 
     /// Põe "Reiniciar para atualizar" no topo do menu.

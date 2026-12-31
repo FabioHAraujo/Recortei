@@ -7,23 +7,28 @@ use tiny_skia::Pixmap;
 
 use crate::config::save_dir;
 
-/// Caminho livre em `dir` para `Recorte_<data>.png` (acrescenta _2, _3… se já existir).
-pub fn unique_path(dir: &std::path::Path, stamp: &str) -> PathBuf {
-    let mut path = dir.join(format!("Recorte_{stamp}.png"));
+/// Caminho livre em `dir` para `Recorte_<data>.<ext>` (acrescenta _2, _3… se já existir).
+pub fn unique_path(dir: &std::path::Path, stamp: &str, ext: &str) -> PathBuf {
+    let mut path = dir.join(format!("Recorte_{stamp}.{ext}"));
     let mut n = 2;
     while path.exists() {
-        path = dir.join(format!("Recorte_{stamp}_{n}.png"));
+        path = dir.join(format!("Recorte_{stamp}_{n}.{ext}"));
         n += 1;
     }
     path
 }
 
-/// Salva em `~/Imagens/Recortei/Recorte_AAAA-MM-DD_HH-MM-SS.png`.
-pub fn save_png(pm: &Pixmap) -> Result<PathBuf, String> {
+/// Arquivo novo em `~/Imagens/Recortei`: `Recorte_AAAA-MM-DD_HH-MM-SS.<ext>`.
+pub fn new_path(ext: &str) -> Result<PathBuf, String> {
     let dir = save_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("Erro criando {}: {e}", dir.display()))?;
     let stamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S").to_string();
-    let path = unique_path(&dir, &stamp);
+    Ok(unique_path(&dir, &stamp, ext))
+}
+
+/// Salva o recorte em PNG.
+pub fn save_png(pm: &Pixmap) -> Result<PathBuf, String> {
+    let path = new_path("png")?;
     pm.save_png(&path)
         .map_err(|e| format!("Erro salvando {}: {e}", path.display()))?;
     Ok(path)
@@ -64,6 +69,18 @@ impl Clipboard {
                 Err(e.to_string())
             }
         }
+    }
+
+    /// Copia um arquivo (a gravação), para colar em conversas e pastas.
+    pub fn set_file(&mut self, path: &std::path::Path) -> Result<(), String> {
+        if self.inner.is_none() {
+            self.inner = Some(arboard::Clipboard::new().map_err(|e| e.to_string())?);
+        }
+        let c = self.inner.as_mut().expect("criado acima");
+        c.set().file_list(&[path]).map_err(|e| {
+            self.inner = None;
+            e.to_string()
+        })
     }
 
     /// Copia texto (o link do envio para a nuvem).
@@ -210,11 +227,12 @@ mod tests {
     fn unique_path_avoids_overwriting() {
         let dir = std::env::temp_dir().join(format!("recortei-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let a = unique_path(&dir, "x");
+        let a = unique_path(&dir, "x", "png");
         assert!(a.ends_with("Recorte_x.png"));
         std::fs::write(&a, b"").unwrap();
-        let b = unique_path(&dir, "x");
+        let b = unique_path(&dir, "x", "png");
         assert!(b.ends_with("Recorte_x_2.png"));
+        assert!(unique_path(&dir, "x", "gif").ends_with("Recorte_x.gif"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -31,6 +31,7 @@ use crate::overlay::{
     make_dim_background, resample_area, to_xrgb, view_scale, Exit, KeyInput, Mon, Overlay, R,
 };
 use crate::platform;
+use crate::record::{self, Area, Format, Recording};
 use crate::settings::{self, Action, SettingsWindow, Tone};
 use crate::upload;
 
@@ -70,6 +71,8 @@ pub enum UserEvent {
     GalleryUploaded(String, Result<String, String>),
     /// Galeria: fim de uma exclusão (chave, mensagem ou erro).
     GalleryDeleted(String, Result<String, String>),
+    /// Fim da gravação: o arquivo, `None` se foi descartada, ou o erro.
+    Recorded(Result<Option<PathBuf>, String>),
     /// Fim do envio para a nuvem: link (ou erro) e onde a cópia local foi salva.
     Uploaded(Result<String, String>, Result<std::path::PathBuf, String>),
     /// Versão nova já baixada, conferida e trocada no disco (versão, executável).
@@ -136,6 +139,13 @@ pub struct App {
     context: Option<Context<OwnedDisplayHandle>>,
     session: Option<Session>,
     settings: Option<SettingsWindow>,
+    recording: Option<Recording>,
+    /// Moldura e botões da gravação (no Linux, para-se pelo atalho ou bandeja).
+    #[cfg(windows)]
+    rec_bar: Option<record::bar::Bar>,
+    /// Última atualização do relógio da barra.
+    #[cfg(windows)]
+    bar_tick: Instant,
     busy_since: Option<Instant>,
     startup: Startup,
     clipboard: Clipboard,
@@ -187,6 +197,11 @@ pub fn run(server: platform::Server, startup: Startup) -> Result<(), String> {
         context: None,
         session: None,
         settings: None,
+        recording: None,
+        #[cfg(windows)]
+        rec_bar: None,
+        #[cfg(windows)]
+        bar_tick: Instant::now(),
         busy_since: None,
         startup,
         clipboard: Clipboard::default(),
@@ -510,6 +525,9 @@ impl App {
         if self.settings.as_ref().is_some_and(|w| w.recording()) {
             return; // a tecla era para a gravação de um atalho novo
         }
+        if self.recording.is_some() {
+            return self.stop_recording(false);
+        }
         if let Some(s) = &mut self.session {
             // atalho com a sobreposição aberta: confirma (ou só traz para frente)
             s.ov.hotkey_pressed();
@@ -636,10 +654,12 @@ impl App {
     }
 
     /// Depois de cada evento: fecha, redesenha e troca o cursor conforme o estado.
-    fn after_input(&mut self) {
+    fn after_input(&mut self, el: &ActiveEventLoop) {
         let Some(s) = &mut self.session else { return };
-        if let Some(exit) = s.ov.exit.take() {
-            return self.finish(exit);
+        match s.ov.exit.take() {
+            Some(Exit::Record(format)) => return self.start_recording(el, format),
+            Some(exit) => return self.finish(exit),
+            None => {}
         }
         if s.ov.dirty {
             s.ov.dirty = false;
@@ -652,6 +672,84 @@ impl App {
             for w in &s.wins {
                 w.window.set_cursor(s.cursor);
             }
+        }
+    }
+
+    // -- gravação
+    fn start_recording(&mut self, el: &ActiveEventLoop, format: Format) {
+        let Some(s) = self.session.take() else { return };
+        self.cfg.remember(s.ov.tool.id(), s.ov.color, s.ov.width);
+        let target = s.ov.output_rect().zip(s.ov.output_monitor());
+        let Some((rect, i)) = target else { return };
+        let (Some(win), Some(mon)) = (s.wins.get(i), s.ov.mons.get(i).copied()) else {
+            return;
+        };
+        let size = win.window.inner_size();
+        let area = Area {
+            rect,
+            mon: mon.img,
+            mon_px: (size.width, size.height),
+            mon_pos: (s.wins.len() > 1).then_some((win.layout.x as i32, win.layout.y as i32)),
+        };
+        drop(s); // fecha as janelas antes do primeiro quadro
+        if rect.width().min(rect.height()) < record::MIN_SIDE {
+            let min = record::MIN_SIDE;
+            return output::notify(
+                "Área pequena demais para gravar",
+                &format!("Selecione pelo menos {min}×{min} pixels."),
+            );
+        }
+        #[cfg(windows)]
+        if let Some(context) = &self.context {
+            match record::bar::Bar::open(el, context, &area, format, mon.ui) {
+                Ok(b) => self.rec_bar = Some(b),
+                // dá para parar pelo atalho e pela bandeja
+                Err(e) => eprintln!("Erro abrindo a barra da gravação: {e}"),
+            }
+        }
+        let _ = el;
+        self.recording = Some(Recording::start(area, format, self.proxy.clone()));
+        if let Some(t) = &self.tray {
+            t.set_recording(true, &self.cfg.hotkey().label());
+        }
+    }
+
+    /// Pede o fim da gravação; o arquivo chega como `UserEvent::Recorded`.
+    fn stop_recording(&mut self, discard: bool) {
+        if let Some(r) = &self.recording {
+            if discard {
+                r.discard();
+            } else {
+                r.stop();
+            }
+        }
+        #[cfg(windows)]
+        {
+            self.rec_bar = None;
+        }
+    }
+
+    fn recorded(&mut self, result: Result<Option<PathBuf>, String>) {
+        self.stop_recording(false); // fecha a barra (limite de tempo ou erro)
+        self.recording = None;
+        if let Some(t) = &self.tray {
+            t.set_recording(false, &self.cfg.hotkey().label());
+        }
+        match result {
+            Ok(None) => {}
+            Ok(Some(path)) => {
+                let size = std::fs::metadata(&path).map_or(0, |m| m.len());
+                let mb = format!("{:.1} MB", size as f64 / 1e6).replace('.', ",");
+                let saved = format!("{mb} — salvo em {}", path.display());
+                match self.clipboard.set_file(&path) {
+                    Ok(()) => output::notify("Gravação salva e copiada", &saved),
+                    Err(e) => output::notify(
+                        "Gravação salva (não copiada)",
+                        &format!("{saved}\nErro na área de transferência: {e}"),
+                    ),
+                }
+            }
+            Err(e) => output::notify("Falha ao gravar", &e),
         }
     }
 
@@ -957,6 +1055,7 @@ impl ApplicationHandler<UserEvent> for App {
                 ),
             ),
             UserEvent::Warn(title, body) => output::notify(&title, &body),
+            UserEvent::Recorded(result) => self.recorded(result),
             UserEvent::Uploaded(result, saved) => self.upload_done(result, saved),
             UserEvent::GalleryList(gen, entries) => {
                 if gen == self.gallery_gen.load(Ordering::SeqCst) {
@@ -1091,10 +1190,17 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
         }
-        self.after_input();
+        self.after_input(el);
     }
 
-    fn window_event(&mut self, _el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        #[cfg(windows)]
+        if let Some(b) = self.rec_bar.as_mut().filter(|b| b.id() == id) {
+            if let Some(button) = b.event(event) {
+                self.stop_recording(button == record::bar::Button::Discard);
+            }
+            return;
+        }
         if let Some(w) = self.settings.as_mut().filter(|w| w.id() == id) {
             let action = w.event(event);
             self.gallery_want
@@ -1160,7 +1266,7 @@ impl ApplicationHandler<UserEvent> for App {
                     // o próprio atalho com a sobreposição em foco (sem atalho global)
                     if is_hotkey(&event, s.ov.mods, hk) {
                         s.ov.hotkey_pressed();
-                        return self.after_input();
+                        return self.after_input(el);
                     }
                     let ctrl = s.ov.mods.control_key();
                     // com Ctrl, usa a tecla "pura" (Ctrl+C → 'c' em qualquer layout/plataforma)
@@ -1194,10 +1300,25 @@ impl ApplicationHandler<UserEvent> for App {
             }
             _ => {}
         }
-        self.after_input();
+        self.after_input(el);
+    }
+
+    /// Atualiza o relógio da barra de gravação enquanto ela existir.
+    #[cfg(windows)]
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        const TICK: Duration = Duration::from_millis(250);
+        let Some(b) = &self.rec_bar else {
+            return el.set_control_flow(ControlFlow::Wait);
+        };
+        if self.bar_tick.elapsed() >= TICK {
+            self.bar_tick = Instant::now();
+            b.redraw();
+        }
+        el.set_control_flow(ControlFlow::WaitUntil(self.bar_tick + TICK));
     }
 
     fn exiting(&mut self, _el: &ActiveEventLoop) {
+        self.recording = None; // espera o arquivo fechar
         self.session = None;
         self.settings = None;
         self.tray = None;
